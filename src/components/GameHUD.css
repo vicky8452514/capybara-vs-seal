@@ -1,0 +1,209 @@
+/* Scoped HUD overlay styles imported directly by GameHUD.ts. */
+
+.game-hud {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: clamp(8px, 1.8%, 18px);
+  color: #f8fafc;
+}
+
+.game-hud-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(8px, 1.6%, 18px);
+}
+
+.hud-player-card {
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 10px;
+  padding: clamp(6px, 1.1%, 11px) clamp(8px, 1.4%, 14px);
+  backdrop-filter: blur(4px);
+}
+
+.hud-player-card--p2 {
+  text-align: right;
+}
+
+.hud-player-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.hud-player-card--p2 .hud-player-header {
+  flex-direction: row-reverse;
+}
+
+.hud-player-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hud-player-card--p2 .hud-player-identity {
+  flex-direction: row-reverse;
+}
+
+.hud-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: clamp(10px, 1.1vw, 12px);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: #d97706;
+  color: #ffffff;
+}
+
+.hud-player-card--p2 .hud-badge {
+  background: #0284c7;
+}
+
+.hud-player-name {
+  font-size: clamp(12px, 1.4vw, 16px);
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-hp-text {
+  font-size: clamp(11px, 1.2vw, 14px);
+  font-variant-numeric: tabular-nums;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.hud-hp-track {
+  width: 100%;
+  height: clamp(8px, 1.1vw, 12px);
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.hud-hp-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #22c55e, #4ade80);
+  transition: width 160ms ease-out, background-color 160ms ease-out;
+}
+
+.hud-player-card--p2 .hud-hp-fill {
+  margin-left: auto;
+}
+
+.hud-hp-fill--mid {
+  background: linear-gradient(90deg, #eab308, #facc15);
+}
+
+.hud-hp-fill--low {
+  background: linear-gradient(90deg, #dc2626, #f87171);
+}
+
+.hud-wind-panel {
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 12px;
+  padding: clamp(6px, 1%, 10px) clamp(10px, 1.6%, 18px);
+  min-width: clamp(118px, 15vw, 185px);
+  text-align: center;
+  backdrop-filter: blur(4px);
+}
+
+.hud-wind-label {
+  font-size: clamp(10px, 1vw, 12px);
+  color: #94a3b8;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+.hud-wind-readout {
+  font-size: clamp(12px, 1.35vw, 16px);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #e0f2fe;
+  margin-bottom: 6px;
+}
+
+.hud-wind-gauge {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+
+.hud-wind-center-mark {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-50%);
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.hud-wind-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: #38bdf8;
+  transition: left 180ms ease-out, width 180ms ease-out;
+}
+
+.game-hud-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding-bottom: clamp(2px, 0.6%, 6px);
+}
+
+.hud-hint-pill {
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  padding: clamp(5px, 0.7%, 8px) clamp(12px, 1.6%, 18px);
+  font-size: clamp(11px, 1.25vw, 14px);
+  color: #f1f5f9;
+  backdrop-filter: blur(4px);
+}
+
+.hud-reset-btn {
+  pointer-events: auto;
+  border: none;
+  border-radius: 999px;
+  padding: clamp(6px, 0.8%, 9px) clamp(14px, 1.8%, 20px);
+  background: #f97316;
+  color: #ffffff;
+  font-family: inherit;
+  font-size: clamp(11px, 1.25vw, 14px);
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(249, 115, 22, 0.4);
+  transition: background-color 140ms ease, transform 100ms ease;
+}
+
+.hud-reset-btn:hover {
+  background: #ea580c;
+}
+
+.hud-reset-btn:active {
+  transform: scale(0.97);
+}
+
+.hud-reset-btn[hidden] {
+  display: none;
+}
