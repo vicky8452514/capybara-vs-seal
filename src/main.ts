@@ -66,7 +66,7 @@ function bootstrap(): void {
     const clampedDt = Math.min(rawDeltaSec, GAME_CONFIG.physics.maxFrameDeltaSec);
 
     advanceGame(state, clampedDt);
-    gameCanvas.render(state);
+    gameCanvas.render(state, clampedDt);
     gameHud.update(state);
 
     requestAnimationFrame(frame);

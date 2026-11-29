@@ -2,6 +2,8 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 import { GAME_CONFIG } from '../src/config/gameConfig.ts';
 import {
@@ -458,5 +460,105 @@ describe('Multi-language i18n key parity, formatting & controller', () => {
     unsubscribe();
     lang.setLocale('zh-TW');
     assert.deepEqual(observed, ['en']);
+  });
+});
+
+/** Reads PNG IHDR dimensions and checks whether the color type includes an alpha channel. */
+function readPngMetadata(filePath: string): { width: number; height: number; hasAlpha: boolean } {
+  const buf = fs.readFileSync(filePath);
+  const signature = buf.subarray(0, 8);
+  assert.deepEqual(
+    signature,
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    `Invalid PNG header: ${filePath}`,
+  );
+  const width = buf.readUInt32BE(16);
+  const height = buf.readUInt32BE(20);
+  const colorType = buf.readUInt8(25);
+  return { width, height, hasAlpha: colorType === 4 || colorType === 6 };
+}
+
+/** Reads WebP VP8/VP8L/VP8X dimensions from binary header. */
+function readWebpDimensions(filePath: string): { width: number; height: number } {
+  const buf = fs.readFileSync(filePath);
+  assert.equal(buf.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(buf.toString('ascii', 8, 12), 'WEBP');
+  const chunk = buf.toString('ascii', 12, 16);
+
+  if (chunk === 'VP8X') {
+    return {
+      width: 1 + buf.readUIntLE(24, 3),
+      height: 1 + buf.readUIntLE(27, 3),
+    };
+  }
+  if (chunk === 'VP8 ') {
+    return {
+      width: buf.readUInt16LE(26) & 0x3fff,
+      height: buf.readUInt16LE(28) & 0x3fff,
+    };
+  }
+  if (chunk === 'VP8L') {
+    const bits = buf.readUInt32LE(21);
+    return {
+      width: (bits & 0x3fff) + 1,
+      height: ((bits >> 14) & 0x3fff) + 1,
+    };
+  }
+  throw new Error(`Unsupported WebP chunk type: ${chunk}`);
+}
+
+describe('Phase 3 sprite-sheet assets & config integrity', () => {
+  it('verifies all character and weapon 8-frame sprite sheets exist as transparent PNGs with exact dimensions', () => {
+    const sheets = [
+      { label: 'p1 capybara', config: GAME_CONFIG.players.p1.sprite, expectedW: 1024, expectedH: 512 },
+      { label: 'p2 seal', config: GAME_CONFIG.players.p2.sprite, expectedW: 1024, expectedH: 512 },
+      { label: 'orange weapon', config: GAME_CONFIG.weapon.sprites.orange, expectedW: 256, expectedH: 128 },
+      { label: 'fish weapon', config: GAME_CONFIG.weapon.sprites.fish, expectedW: 256, expectedH: 128 },
+    ];
+
+    for (const item of sheets) {
+      const filePath = fileURLToPath(new URL(item.config.url));
+      assert.equal(fs.existsSync(filePath), true, `Missing asset for ${item.label}: ${filePath}`);
+      const meta = readPngMetadata(filePath);
+      assert.equal(meta.hasAlpha, true, `${item.label} must be transparent PNG`);
+      assert.equal(meta.width, item.expectedW, `${item.label} width mismatch`);
+      assert.equal(meta.height, item.expectedH, `${item.label} height mismatch`);
+      assert.equal(item.config.columns * item.config.frameWidth, meta.width);
+      assert.equal(item.config.rows * item.config.frameHeight, meta.height);
+    }
+  });
+
+  it('verifies sandcastle obstacle PNG (256x256 transparent) and arena WebP background (1280x720)', () => {
+    const castlePath = fileURLToPath(new URL(GAME_CONFIG.obstacle.sprite.url));
+    assert.equal(fs.existsSync(castlePath), true);
+    const castleMeta = readPngMetadata(castlePath);
+    assert.equal(castleMeta.hasAlpha, true);
+    assert.equal(castleMeta.width, 256);
+    assert.equal(castleMeta.height, 256);
+
+    const bgPath = fileURLToPath(new URL(GAME_CONFIG.environment.backgroundUrl));
+    assert.equal(fs.existsSync(bgPath), true);
+    const bgDims = readWebpDimensions(bgPath);
+    assert.equal(bgDims.width, GAME_CONFIG.canvas.width);
+    assert.equal(bgDims.height, GAME_CONFIG.canvas.height);
+  });
+
+  it('keeps all character and weapon animation clip frame indices strictly within 8-frame sheet bounds', () => {
+    const maxFrames = 8;
+    for (const [name, clip] of Object.entries(GAME_CONFIG.characterAnimations)) {
+      assert.ok(clip.frames.length > 0, `characterAnimations.${name} must have frames`);
+      assert.ok(clip.fps > 0, `characterAnimations.${name} fps must be positive`);
+      for (const frameIdx of clip.frames) {
+        assert.ok(frameIdx >= 0 && frameIdx < maxFrames, `Out-of-range frame in ${name}: ${frameIdx}`);
+      }
+    }
+
+    for (const [name, clip] of Object.entries(GAME_CONFIG.weapon.animations)) {
+      assert.ok(clip.frames.length > 0, `weapon.animations.${name} must have frames`);
+      assert.ok(clip.fps > 0, `weapon.animations.${name} fps must be positive`);
+      for (const frameIdx of clip.frames) {
+        assert.ok(frameIdx >= 0 && frameIdx < maxFrames, `Out-of-range weapon frame in ${name}: ${frameIdx}`);
+      }
+    }
   });
 });

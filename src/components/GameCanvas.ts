@@ -1,8 +1,15 @@
-// Canvas 2D renderer and input controller locked to 1280x720 logical coordinates.
+// Canvas 2D renderer with 8-frame sprite sheet animations, geometric fallbacks, and input control.
 
 import './GameCanvas.css';
 import { GAME_CONFIG } from '../config/gameConfig.ts';
-import type { FacingDirection, WeaponId } from '../config/gameConfig.ts';
+import type {
+  AnimationClipConfig,
+  CharacterClipName,
+  FacingDirection,
+  PlayerId,
+  SpriteSheetConfig,
+  WeaponId,
+} from '../config/gameConfig.ts';
 import type { ActiveProjectile, GameState, PlayerState } from '../core/gameState.ts';
 import { formatMessage, useLanguage } from '../i18n/useLanguage.ts';
 
@@ -11,13 +18,31 @@ export interface GameCanvasHandlers {
   readonly onReleaseCharge: () => void;
 }
 
+interface CachedImage {
+  readonly image: HTMLImageElement;
+  loaded: boolean;
+  failed: boolean;
+}
+
 export class GameCanvas {
   public readonly stageElement: HTMLDivElement;
   public readonly canvasElement: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly handlers: GameCanvasHandlers;
+  private readonly imageCache = new Map<string, CachedImage>();
+
   private activePointerId: number | null = null;
   private isSpaceHeld = false;
+
+  // Pure visual animation timers decoupled from deterministic gameplay state.
+  private elapsedSec = 0;
+  private lastObservedShotCount = 0;
+  private readonly lastObservedHp: Record<PlayerId, number> = {
+    p1: GAME_CONFIG.players.p1.maxHp,
+    p2: GAME_CONFIG.players.p2.maxHp,
+  };
+  private readonly throwAnimSec: Record<PlayerId, number> = { p1: 0, p2: 0 };
+  private readonly hurtAnimSec: Record<PlayerId, number> = { p1: 0, p2: 0 };
 
   constructor(handlers: GameCanvasHandlers) {
     this.handlers = handlers;
@@ -37,11 +62,14 @@ export class GameCanvas {
     this.ctx = context;
 
     this.stageElement.appendChild(this.canvasElement);
+    this.preloadSprites();
     this.bindInputEvents();
   }
 
-  /** Renders a complete 1280x720 frame from the current pure game state. */
-  public render(state: GameState): void {
+  /** Renders a complete 1280x720 frame and advances visual sprite-sheet timers. */
+  public render(state: GameState, dt = 0): void {
+    this.updateVisualTimers(state, dt);
+
     const ctx = this.ctx;
     const { width, height } = GAME_CONFIG.canvas;
     const activePlayer = state.players[state.activePlayerId];
@@ -53,21 +81,22 @@ export class GameCanvas {
     ctx.clearRect(0, 0, width, height);
     this.drawBackdrop(ctx);
     this.drawObstacle(ctx, state);
-    this.drawCapybara(
+
+    this.drawPlayer(
       ctx,
+      state,
       state.players.p1,
       isHoldingWeapon && state.activePlayerId === 'p1',
       isPowerArmed,
       isDoubleArmed,
-      state.players.p1.hp <= 0,
     );
-    this.drawSeal(
+    this.drawPlayer(
       ctx,
+      state,
       state.players.p2,
       isHoldingWeapon && state.activePlayerId === 'p2',
       isPowerArmed,
       isDoubleArmed,
-      state.players.p2.hp <= 0,
     );
 
     if (isMatchActive) {
@@ -89,6 +118,98 @@ export class GameCanvas {
     if (state.lastFeedback) {
       this.drawFeedback(ctx, state);
     }
+  }
+
+  private preloadSprites(): void {
+    const urls = [
+      GAME_CONFIG.environment.backgroundUrl,
+      GAME_CONFIG.obstacle.sprite.url,
+      GAME_CONFIG.players.p1.sprite.url,
+      GAME_CONFIG.players.p2.sprite.url,
+      GAME_CONFIG.weapon.sprites.orange.url,
+      GAME_CONFIG.weapon.sprites.fish.url,
+    ];
+
+    for (const url of urls) {
+      if (this.imageCache.has(url)) {
+        continue;
+      }
+      const image = new Image();
+      const entry: CachedImage = { image, loaded: false, failed: false };
+      image.addEventListener('load', () => {
+        entry.loaded = true;
+      });
+      image.addEventListener('error', () => {
+        entry.failed = true;
+      });
+      image.src = url;
+      this.imageCache.set(url, entry);
+    }
+  }
+
+  private getLoadedImage(url: string): HTMLImageElement | null {
+    const entry = this.imageCache.get(url);
+    if (!entry || entry.failed || !entry.loaded || entry.image.naturalWidth <= 0) {
+      return null;
+    }
+    return entry.image;
+  }
+
+  private updateVisualTimers(state: GameState, dt: number): void {
+    const safeDt = Math.max(0, dt);
+    this.elapsedSec += safeDt;
+
+    for (const id of ['p1', 'p2'] as const) {
+      this.throwAnimSec[id] = Math.max(0, this.throwAnimSec[id] - safeDt);
+      this.hurtAnimSec[id] = Math.max(0, this.hurtAnimSec[id] - safeDt);
+    }
+
+    // Reset transient animation timers on match restart.
+    if (state.shotCount < this.lastObservedShotCount) {
+      this.throwAnimSec.p1 = 0;
+      this.throwAnimSec.p2 = 0;
+      this.hurtAnimSec.p1 = 0;
+      this.hurtAnimSec.p2 = 0;
+    } else if (state.shotCount > this.lastObservedShotCount) {
+      this.throwAnimSec[state.activePlayerId] =
+        GAME_CONFIG.characterAnimations.throw.durationSec ?? 0.35;
+    }
+    this.lastObservedShotCount = state.shotCount;
+
+    for (const id of ['p1', 'p2'] as const) {
+      const currentHp = state.players[id].hp;
+      if (currentHp < this.lastObservedHp[id]) {
+        this.hurtAnimSec[id] = GAME_CONFIG.characterAnimations.hurt.durationSec ?? 0.45;
+      }
+      this.lastObservedHp[id] = currentHp;
+    }
+  }
+
+  private resolveCharacterClip(state: GameState, player: PlayerState): CharacterClipName {
+    if (player.hp <= 0) {
+      return 'hurt';
+    }
+    if (state.phase === 'game_over' && state.winnerId === player.id) {
+      return 'victory';
+    }
+    if (this.hurtAnimSec[player.id] > 0) {
+      return 'hurt';
+    }
+    if (this.throwAnimSec[player.id] > 0) {
+      return 'throw';
+    }
+    if (state.phase === 'charging' && state.activePlayerId === player.id) {
+      return 'charge';
+    }
+    return 'idle';
+  }
+
+  private getFrameIndex(clip: AnimationClipConfig, phaseOffsetSec = 0): number {
+    if (clip.frames.length <= 1) {
+      return clip.frames[0] ?? 0;
+    }
+    const step = Math.floor((this.elapsedSec + phaseOffsetSec) * clip.fps);
+    return clip.frames[step % clip.frames.length];
   }
 
   private bindInputEvents(): void {
@@ -147,24 +268,50 @@ export class GameCanvas {
   }
 
   private drawBackdrop(ctx: CanvasRenderingContext2D): void {
+    const { width, height } = GAME_CONFIG.canvas;
+    const bgImage = this.getLoadedImage(GAME_CONFIG.environment.backgroundUrl);
+
+    if (bgImage) {
+      ctx.drawImage(bgImage, 0, 0, width, height);
+      return;
+    }
+
+    this.drawBackdropFallback(ctx);
+  }
+
+  private drawBackdropFallback(ctx: CanvasRenderingContext2D): void {
     const { width, height, groundY } = GAME_CONFIG.canvas;
     const env = GAME_CONFIG.environment;
 
+    // Vivid azure sky gradient for clear figure-ground contrast.
     const skyGradient = ctx.createLinearGradient(0, 0, 0, groundY);
     skyGradient.addColorStop(0, env.skyTopColor);
     skyGradient.addColorStop(1, env.skyBottomColor);
     ctx.fillStyle = skyGradient;
     ctx.fillRect(0, 0, width, groundY);
 
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
-    this.drawCloud(ctx, 260, 175, 1.0);
-    this.drawCloud(ctx, 690, 145, 1.15);
-    this.drawCloud(ctx, 1020, 195, 0.85);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+    this.drawCloud(ctx, 260, 145, 1.0);
+    this.drawCloud(ctx, 690, 120, 1.12);
+    this.drawCloud(ctx, 1020, 165, 0.85);
 
+    // Deep blue sea band behind the center/right coastal shore so the white seal pops cleanly.
+    const seaY = 485;
+    ctx.fillStyle = env.seaColor;
+    ctx.fillRect(340, seaY, width - 340, groundY - seaY);
+
+    // Sandy beach ground strip across the stage.
     ctx.fillStyle = env.groundBodyColor;
     ctx.fillRect(0, groundY, width, height - groundY);
-    ctx.fillStyle = env.groundTopColor;
-    ctx.fillRect(0, groundY, width, 16);
+    ctx.fillStyle = env.sandColor;
+    ctx.fillRect(0, groundY - 20, width, 34);
+
+    // Left wooden boardwalk platform under P1.
+    ctx.fillStyle = env.boardwalkColor;
+    ctx.fillRect(0, groundY - 26, 460, 32);
+    ctx.strokeStyle = '#6b4c2e';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(0, groundY - 26, 460, 32);
 
     ctx.strokeStyle = env.groundLineColor;
     ctx.lineWidth = 3;
@@ -186,32 +333,196 @@ export class GameCanvas {
     ctx.restore();
   }
 
-  private drawObstacle(ctx: CanvasRenderingContext2D, state: GameState): void {
-    const { x, y, width, height } = state.obstacle;
-    const obsConfig = GAME_CONFIG.obstacle;
-
+  private drawGroundShadow(
+    ctx: CanvasRenderingContext2D,
+    centerX: number,
+    groundY: number,
+    radiusX: number,
+    radiusY: number,
+  ): void {
     ctx.save();
-    ctx.fillStyle = obsConfig.fillColor;
-    this.fillRoundedRect(ctx, x, y, width, height, 8);
-
-    ctx.fillStyle = obsConfig.highlightColor;
-    this.fillRoundedRect(ctx, x + 4, y + 4, 10, height - 8, 4);
-
-    ctx.strokeStyle = obsConfig.strokeColor;
-    ctx.lineWidth = 2;
-    for (let rowY = y + 36; rowY < y + height - 10; rowY += 36) {
-      ctx.beginPath();
-      ctx.moveTo(x + 2, rowY);
-      ctx.lineTo(x + width - 2, rowY);
-      ctx.stroke();
-    }
-
-    ctx.lineWidth = 3;
-    this.strokeRoundedRect(ctx, x, y, width, height, 8);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
+    ctx.beginPath();
+    ctx.ellipse(centerX, groundY, radiusX, radiusY, 0, 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
   }
 
-  private drawCapybara(
+  private drawObstacle(ctx: CanvasRenderingContext2D, state: GameState): void {
+    const { x, y, width, height } = state.obstacle;
+    const obsConfig = GAME_CONFIG.obstacle;
+    const centerX = x + width / 2;
+    const bottomY = y + height;
+
+    this.drawGroundShadow(ctx, centerX, bottomY + 1, width * 0.62, 10);
+
+    const castleImg = this.getLoadedImage(obsConfig.sprite.url);
+    if (castleImg) {
+      const size = obsConfig.sprite.drawSize;
+      ctx.drawImage(
+        castleImg,
+        centerX - size / 2,
+        bottomY + obsConfig.sprite.offsetY - size,
+        size,
+        size,
+      );
+      return;
+    }
+
+    this.drawSandcastleFallback(ctx, x, y, width, height);
+  }
+
+  private drawSandcastleFallback(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+  ): void {
+    const obs = GAME_CONFIG.obstacle;
+    ctx.save();
+
+    // Central keep tower.
+    const keepW = width * 0.56;
+    const keepX = x + (width - keepW) / 2;
+    ctx.fillStyle = obs.sandColor;
+    ctx.strokeStyle = obs.strokeColor;
+    ctx.lineWidth = 2.5;
+    this.fillRoundedRect(ctx, keepX, y + 20, keepW, height - 20, 6);
+    this.strokeRoundedRect(ctx, keepX, y + 20, keepW, height - 20, 6);
+
+    // Side turrets.
+    const turretW = width * 0.28;
+    const turretH = height * 0.64;
+    ctx.fillStyle = obs.sandShadeColor;
+    this.fillRoundedRect(ctx, x, y + height - turretH, turretW, turretH, 5);
+    this.strokeRoundedRect(ctx, x, y + height - turretH, turretW, turretH, 5);
+    this.fillRoundedRect(ctx, x + width - turretW, y + height - turretH, turretW, turretH, 5);
+    this.strokeRoundedRect(ctx, x + width - turretW, y + height - turretH, turretW, turretH, 5);
+
+    // Small arched wooden door.
+    ctx.fillStyle = '#7c4d25';
+    this.fillRoundedRect(ctx, x + width / 2 - 12, y + height - 34, 24, 34, 10);
+
+    // Red pennant flag at top spire.
+    const poleX = x + width / 2;
+    ctx.strokeStyle = obs.strokeColor;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(poleX, y + 20);
+    ctx.lineTo(poleX, y);
+    ctx.stroke();
+
+    ctx.fillStyle = obs.flagColor;
+    ctx.beginPath();
+    ctx.moveTo(poleX, y);
+    ctx.lineTo(poleX + 20, y + 7);
+    ctx.lineTo(poleX, y + 14);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  private drawPlayer(
+    ctx: CanvasRenderingContext2D,
+    state: GameState,
+    player: PlayerState,
+    showHeldWeapon: boolean,
+    isPowerArmed: boolean,
+    isDoubleArmed: boolean,
+  ): void {
+    const config = GAME_CONFIG.players[player.id];
+    const centerX = player.hitbox.x + player.hitbox.width / 2;
+    const bottomY = player.hitbox.y + player.hitbox.height;
+    const defeated = player.hp <= 0;
+
+    this.drawGroundShadow(ctx, centerX, bottomY + 1, player.hitbox.width * 0.56, 8);
+
+    const sheetImg = this.getLoadedImage(config.sprite.url);
+    if (sheetImg) {
+      const clipName = this.resolveCharacterClip(state, player);
+      const clip = GAME_CONFIG.characterAnimations[clipName];
+      const phaseOffset = player.id === 'p2' ? 0.45 : 0;
+      const frameIndex = this.getFrameIndex(clip, phaseOffset);
+
+      ctx.save();
+      if (defeated) {
+        ctx.globalAlpha = 0.6;
+      }
+
+      this.drawSpriteSheetFrame(
+        ctx,
+        sheetImg,
+        config.sprite,
+        frameIndex,
+        centerX,
+        bottomY + config.sprite.offsetY,
+        config.sprite.drawSize,
+        config.sprite.drawSize,
+        'bottom',
+        config.sprite.flipX,
+        defeated ? player.facing * -0.1 : 0,
+      );
+
+      ctx.restore();
+
+      if (showHeldWeapon) {
+        this.drawHeldWeapon(ctx, player, isPowerArmed, isDoubleArmed);
+      }
+      return;
+    }
+
+    // Geometric fallback when sprite sheet has not loaded or failed to load.
+    if (player.id === 'p1') {
+      this.drawCapybaraFallback(ctx, player, showHeldWeapon, isPowerArmed, isDoubleArmed, defeated);
+    } else {
+      this.drawSealFallback(ctx, player, showHeldWeapon, isPowerArmed, isDoubleArmed, defeated);
+    }
+  }
+
+  private drawSpriteSheetFrame(
+    ctx: CanvasRenderingContext2D,
+    image: HTMLImageElement,
+    sheet: SpriteSheetConfig,
+    frameIndex: number,
+    anchorX: number,
+    anchorY: number,
+    drawWidth: number,
+    drawHeight: number,
+    anchor: 'bottom' | 'center',
+    flipX = false,
+    rotationRad = 0,
+    flipY = false,
+  ): void {
+    const col = frameIndex % sheet.columns;
+    const row = Math.floor(frameIndex / sheet.columns);
+    const sx = col * sheet.frameWidth;
+    const sy = row * sheet.frameHeight;
+
+    ctx.save();
+    ctx.translate(anchorX, anchor === 'bottom' ? anchorY - drawHeight / 2 : anchorY);
+    if (rotationRad !== 0) {
+      ctx.rotate(rotationRad);
+    }
+    if (flipX || flipY) {
+      ctx.scale(flipX ? -1 : 1, flipY ? -1 : 1);
+    }
+    ctx.drawImage(
+      image,
+      sx,
+      sy,
+      sheet.frameWidth,
+      sheet.frameHeight,
+      -drawWidth / 2,
+      -drawHeight / 2,
+      drawWidth,
+      drawHeight,
+    );
+    ctx.restore();
+  }
+
+  private drawCapybaraFallback(
     ctx: CanvasRenderingContext2D,
     player: PlayerState,
     showHeldWeapon: boolean,
@@ -266,7 +577,7 @@ export class GameCanvas {
     ctx.restore();
   }
 
-  private drawSeal(
+  private drawSealFallback(
     ctx: CanvasRenderingContext2D,
     player: PlayerState,
     showHeldWeapon: boolean,
@@ -283,15 +594,19 @@ export class GameCanvas {
     }
 
     ctx.fillStyle = colors.secondaryColor;
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
     ctx.moveTo(x + width - 10, y + height - 24);
     ctx.lineTo(x + width + 12, y + height - 36);
     ctx.lineTo(x + width + 8, y + height - 8);
     ctx.closePath();
     ctx.fill();
+    ctx.stroke();
 
     ctx.fillStyle = colors.primaryColor;
     this.fillRoundedRect(ctx, x + 4, y + 14, width - 8, height - 16, 28);
+    this.strokeRoundedRect(ctx, x + 4, y + 14, width - 8, height - 16, 28);
 
     ctx.fillStyle = colors.accentColor;
     this.fillRoundedRect(ctx, x + 28, y + 20, 38, 22, 11);
@@ -339,12 +654,13 @@ export class GameCanvas {
       this.drawWeapon(
         ctx,
         player.weaponId,
-        player.muzzle.x - player.facing * 12,
-        player.muzzle.y - 11,
+        player.muzzle.x - player.facing * 14,
+        player.muzzle.y - 12,
         heldRadius * 0.86,
         defaultAngle,
         false,
         player.facing,
+        true,
       );
     }
 
@@ -357,12 +673,14 @@ export class GameCanvas {
       defaultAngle,
       isPowerArmed,
       player.facing,
+      true,
     );
   }
 
   private drawTurnIndicator(ctx: CanvasRenderingContext2D, player: PlayerState): void {
     const centerX = player.hitbox.x + player.hitbox.width / 2;
-    const tipY = player.hitbox.y - 16;
+    const bobOffset = Math.sin(this.elapsedSec * 4.5) * 3;
+    const tipY = player.hitbox.y - 28 + bobOffset;
 
     ctx.save();
     ctx.fillStyle = player.id === 'p1' ? '#f59e0b' : '#38bdf8';
@@ -381,13 +699,13 @@ export class GameCanvas {
   private drawLaunchDirectionNotch(ctx: CanvasRenderingContext2D, player: PlayerState): void {
     const rad = (GAME_CONFIG.physics.fixedLaunchAngleDeg * Math.PI) / 180;
     const length = 26;
-    const startX = player.muzzle.x + player.facing * 12;
-    const startY = player.muzzle.y - 10;
+    const startX = player.muzzle.x + player.facing * 14;
+    const startY = player.muzzle.y - 12;
     const endX = startX + player.facing * Math.cos(rad) * length;
     const endY = startY - Math.sin(rad) * length;
 
     ctx.save();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
     ctx.lineWidth = 3;
     ctx.lineCap = 'round';
     ctx.beginPath();
@@ -401,11 +719,11 @@ export class GameCanvas {
     const barWidth = 104;
     const barHeight = 16;
     const barX = player.hitbox.x + (player.hitbox.width - barWidth) / 2;
-    const barY = player.hitbox.y - 38;
+    const barY = player.hitbox.y - 48;
     const hudCopy = useLanguage().target().hud;
 
     ctx.save();
-    ctx.fillStyle = 'rgba(19, 24, 32, 0.82)';
+    ctx.fillStyle = 'rgba(19, 24, 32, 0.84)';
     this.fillRoundedRect(ctx, barX - 3, barY - 3, barWidth + 6, barHeight + 6, 8);
 
     const fillGradient = ctx.createLinearGradient(barX, 0, barX + barWidth, 0);
@@ -443,7 +761,7 @@ export class GameCanvas {
         const progress = (i + 1) / trailLength;
         ctx.fillStyle = projectile.isPowerShot
           ? GAME_CONFIG.weapon.powerTrailColor
-          : `rgba(255, 255, 255, ${progress * 0.45})`;
+          : `rgba(255, 255, 255, ${progress * 0.48})`;
         if (projectile.isPowerShot) {
           ctx.globalAlpha = progress * 0.72;
         }
@@ -464,6 +782,7 @@ export class GameCanvas {
         angleRad,
         projectile.isPowerShot,
         facing,
+        false,
       );
       ctx.restore();
     }
@@ -478,17 +797,64 @@ export class GameCanvas {
     angleRad: number,
     isPowerShot: boolean,
     facing: FacingDirection,
+    isHeld: boolean,
   ): void {
+    const spriteConfig = GAME_CONFIG.weapon.sprites[weaponId];
+    const spriteImg = this.getLoadedImage(spriteConfig.url);
+
     if (isPowerShot) {
       this.drawPowerAura(ctx, x, y, radius);
     }
 
-    if (weaponId === 'fish') {
-      this.drawSmallFish(ctx, x, y, radius, angleRad, facing);
+    if (spriteImg) {
+      const clip = isPowerShot
+        ? GAME_CONFIG.weapon.animations.power
+        : GAME_CONFIG.weapon.animations.normal;
+      const frameIndex = isHeld && !isPowerShot ? clip.frames[0] : this.getFrameIndex(clip);
+      const baseSize = isHeld ? spriteConfig.heldDrawSize : spriteConfig.flightDrawSize;
+      const drawSize = isPowerShot ? baseSize * spriteConfig.powerDrawScale : baseSize;
+
+      if (weaponId === 'fish') {
+        const flipY =
+          Math.cos(angleRad) < 0 || (Math.abs(Math.cos(angleRad)) < 1e-6 && facing === -1);
+        this.drawSpriteSheetFrame(
+          ctx,
+          spriteImg,
+          spriteConfig,
+          frameIndex,
+          x,
+          y,
+          drawSize,
+          drawSize,
+          'center',
+          false,
+          angleRad,
+          flipY,
+        );
+        return;
+      }
+
+      // Orange sprite sheet already bakes 90-degree clockwise rotation across its 4 frames.
+      this.drawSpriteSheetFrame(
+        ctx,
+        spriteImg,
+        spriteConfig,
+        frameIndex,
+        x,
+        y,
+        drawSize,
+        drawSize,
+        'center',
+      );
       return;
     }
 
-    this.drawOrange(ctx, x, y, radius);
+    // Geometric fallback when weapon sprite sheet is unavailable.
+    if (weaponId === 'fish') {
+      this.drawSmallFishFallback(ctx, x, y, radius, angleRad, facing);
+      return;
+    }
+    this.drawOrangeFallback(ctx, x, y, radius);
   }
 
   private drawPowerAura(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number): void {
@@ -506,7 +872,12 @@ export class GameCanvas {
     ctx.restore();
   }
 
-  private drawOrange(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number): void {
+  private drawOrangeFallback(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    radius: number,
+  ): void {
     const colors = GAME_CONFIG.weapon.visuals.orange;
 
     ctx.fillStyle = colors.fillColor;
@@ -528,7 +899,7 @@ export class GameCanvas {
     ctx.fill();
   }
 
-  private drawSmallFish(
+  private drawSmallFishFallback(
     ctx: CanvasRenderingContext2D,
     x: number,
     y: number,
@@ -545,7 +916,6 @@ export class GameCanvas {
       ctx.scale(1, -1);
     }
 
-    // Tail fin at rear (-X).
     ctx.fillStyle = colors.finColor;
     ctx.strokeStyle = colors.strokeColor;
     ctx.lineWidth = 2;
@@ -558,7 +928,6 @@ export class GameCanvas {
     ctx.fill();
     ctx.stroke();
 
-    // Dorsal fin on top (-Y).
     ctx.beginPath();
     ctx.moveTo(-radius * 0.25, -radius * 0.5);
     ctx.lineTo(radius * 0.15, -radius * 0.92);
@@ -567,20 +936,17 @@ export class GameCanvas {
     ctx.fill();
     ctx.stroke();
 
-    // Streamlined body pointing toward +X.
     ctx.fillStyle = colors.bodyColor;
     ctx.beginPath();
     ctx.ellipse(radius * 0.08, 0, radius * 0.95, radius * 0.56, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
-    // Lighter lower belly highlight.
     ctx.fillStyle = colors.bellyColor;
     ctx.beginPath();
     ctx.ellipse(radius * 0.12, radius * 0.16, radius * 0.65, radius * 0.22, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Crisp eye near the front snout.
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
     ctx.arc(radius * 0.55, -radius * 0.12, radius * 0.18, 0, Math.PI * 2);
