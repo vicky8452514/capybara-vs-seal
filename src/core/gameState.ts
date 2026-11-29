@@ -1,12 +1,15 @@
-// Pure DOM-free MVP game state machine managing charging, projectile flight, HP, and wind.
+// Pure DOM-free 2-player turn-based state machine managing items, volleys, wind rounds, and win/loss.
 
 import { GAME_CONFIG } from '../config/gameConfig.ts';
 import type {
+  BuffItemType,
   CharacterConfig,
   FacingDirection,
+  ItemType,
   PlayerId,
   Point2D,
   RectBounds,
+  WeaponId,
 } from '../config/gameConfig.ts';
 import {
   calculateLaunchVelocity,
@@ -17,46 +20,82 @@ import {
 } from './physics.ts';
 import type { ProjectilePhysicsState, ShotOutcome } from './physics.ts';
 
-export type GamePhase = 'idle' | 'charging' | 'flying';
+export type GamePhase = 'idle' | 'charging' | 'flying' | 'game_over';
 export type ResolvedShotOutcome = Exclude<ShotOutcome, 'flying'>;
+export type FeedbackKind = ResolvedShotOutcome | 'healed';
+export type PlayerInventory = Record<ItemType, number>;
 
 export interface PlayerState {
   readonly id: PlayerId;
   readonly nameKey: CharacterConfig['nameKey'];
+  readonly weaponId: WeaponId;
   readonly facing: FacingDirection;
   readonly maxHp: number;
   hp: number;
   readonly hitbox: RectBounds;
   readonly muzzle: Point2D;
+  readonly inventory: PlayerInventory;
 }
 
 export interface ActiveProjectile extends ProjectilePhysicsState {
+  readonly ownerId: PlayerId;
+  readonly weaponId: WeaponId;
+  readonly damage: number;
+  readonly isPowerShot: boolean;
   readonly trail: Point2D[];
 }
 
+export interface PendingVolley {
+  remainingShots: number;
+  cooldownSec: number;
+  readonly ownerId: PlayerId;
+  readonly weaponId: WeaponId;
+  readonly damage: number;
+  readonly isPowerShot: boolean;
+  readonly spawnX: number;
+  readonly spawnY: number;
+  readonly vx: number;
+  readonly vy: number;
+  readonly radius: number;
+}
+
 export interface FeedbackState {
-  readonly outcome: ResolvedShotOutcome;
+  readonly outcome: FeedbackKind;
   readonly impactPoint: Point2D | null;
+  readonly amount: number | null;
+  readonly isPowerShot: boolean;
   remainingSec: number;
 }
 
 export interface GameState {
   phase: GamePhase;
   activePlayerId: PlayerId;
+  roundNumber: number;
   readonly players: Record<PlayerId, PlayerState>;
   readonly obstacle: RectBounds;
   windLevel: number;
   chargePower: number;
-  projectile: ActiveProjectile | null;
+  activeTurnBuff: BuffItemType | null;
+  projectiles: ActiveProjectile[];
+  pendingVolley: PendingVolley | null;
   lastFeedback: FeedbackState | null;
-  targetDefeated: boolean;
+  winnerId: PlayerId | null;
   shotCount: number;
+}
+
+function createInitialInventory(): PlayerInventory {
+  return {
+    doubleShot: GAME_CONFIG.items.initialInventory.doubleShot,
+    powerAttack: GAME_CONFIG.items.initialInventory.powerAttack,
+    heal: GAME_CONFIG.items.initialInventory.heal,
+  };
 }
 
 function createPlayerState(config: CharacterConfig): PlayerState {
   return {
     id: config.id,
     nameKey: config.nameKey,
+    weaponId: config.weaponId,
     facing: config.facing,
     maxHp: config.maxHp,
     hp: config.maxHp,
@@ -65,14 +104,36 @@ function createPlayerState(config: CharacterConfig): PlayerState {
       x: config.hitbox.x + config.muzzleOffset.x,
       y: config.hitbox.y + config.muzzleOffset.y,
     },
+    inventory: createInitialInventory(),
   };
 }
 
-/** Creates a fresh Phase 1 MVP game state with P1 ready to fire and randomized wind. */
+/** Ends the active player's turn; refreshes wind only after both P1 and P2 finish a round. */
+function completeTurn(state: GameState, rng: () => number): void {
+  state.chargePower = 0;
+  state.activeTurnBuff = null;
+  state.phase = 'idle';
+
+  if (state.activePlayerId === 'p1') {
+    state.activePlayerId = 'p2';
+    return;
+  }
+
+  state.activePlayerId = 'p1';
+  state.roundNumber += 1;
+  state.windLevel = generateRandomWind(
+    GAME_CONFIG.physics.windMinLevel,
+    GAME_CONFIG.physics.windMaxLevel,
+    rng,
+  );
+}
+
+/** Creates a fresh 2-player match state with P1 starting Round 1 and randomized wind. */
 export function createInitialGameState(rng: () => number = Math.random): GameState {
   return {
     phase: 'idle',
     activePlayerId: 'p1',
+    roundNumber: 1,
     players: {
       p1: createPlayerState(GAME_CONFIG.players.p1),
       p2: createPlayerState(GAME_CONFIG.players.p2),
@@ -84,9 +145,11 @@ export function createInitialGameState(rng: () => number = Math.random): GameSta
       rng,
     ),
     chargePower: 0,
-    projectile: null,
+    activeTurnBuff: null,
+    projectiles: [],
+    pendingVolley: null,
     lastFeedback: null,
-    targetDefeated: false,
+    winnerId: null,
     shotCount: 0,
   };
 }
@@ -98,9 +161,76 @@ export function applyDamage(player: PlayerState, damage: number): number {
   return player.hp;
 }
 
-/** Begins charging a throw when idle and the target is still standing. */
+/** Restores HP to a player, clamped to maxHp, and returns the actual amount healed. */
+export function applyHeal(player: PlayerState, amount: number): number {
+  const safeAmount = Math.max(0, amount);
+  const previousHp = player.hp;
+  player.hp = clamp(player.hp + safeAmount, 0, player.maxHp);
+  return player.hp - previousHp;
+}
+
+/** Returns whether a specific player can currently activate or toggle the given item. */
+export function canUseItem(state: GameState, playerId: PlayerId, itemType: ItemType): boolean {
+  if (state.phase !== 'idle' || state.winnerId !== null || state.activePlayerId !== playerId) {
+    return false;
+  }
+
+  const player = state.players[playerId];
+  if (player.inventory[itemType] <= 0) {
+    return false;
+  }
+
+  if (itemType === 'heal') {
+    return player.hp < player.maxHp;
+  }
+
+  return true;
+}
+
+/**
+ * Activates an item for the active player during their idle phase.
+ * Heal applies immediately and ends the turn; buff items toggle pre-selection until release.
+ */
+export function useItem(
+  state: GameState,
+  itemType: ItemType,
+  rng: () => number = Math.random,
+): boolean {
+  if (!canUseItem(state, state.activePlayerId, itemType)) {
+    return false;
+  }
+
+  const activePlayer = state.players[state.activePlayerId];
+
+  if (itemType === 'heal') {
+    const healedAmount = applyHeal(activePlayer, GAME_CONFIG.items.heal.amount);
+    activePlayer.inventory.heal -= 1;
+    state.lastFeedback = {
+      outcome: 'healed',
+      impactPoint: {
+        x: activePlayer.hitbox.x + activePlayer.hitbox.width / 2,
+        y: activePlayer.hitbox.y + 12,
+      },
+      amount: healedAmount,
+      isPowerShot: false,
+      remainingSec: GAME_CONFIG.environment.feedbackDurationSec,
+    };
+    completeTurn(state, rng);
+    return true;
+  }
+
+  if (state.activeTurnBuff === itemType) {
+    state.activeTurnBuff = null;
+    return true;
+  }
+
+  state.activeTurnBuff = itemType;
+  return true;
+}
+
+/** Begins charging a throw when idle and the match is still active. */
 export function startCharge(state: GameState): boolean {
-  if (state.phase !== 'idle' || state.targetDefeated) {
+  if (state.phase !== 'idle' || state.winnerId !== null) {
     return false;
   }
   state.phase = 'charging';
@@ -117,9 +247,9 @@ export function updateCharge(state: GameState, dt: number): void {
   state.chargePower = clamp(state.chargePower + deltaPower, 0, 1);
 }
 
-/** Releases the current charge and spawns a flying projectile from the active player's muzzle. */
+/** Releases the current charge, consumes any armed buff, and spawns the projectile or volley. */
 export function releaseCharge(state: GameState): boolean {
-  if (state.phase !== 'charging') {
+  if (state.phase !== 'charging' || state.winnerId !== null) {
     return false;
   }
 
@@ -132,20 +262,58 @@ export function releaseCharge(state: GameState): boolean {
     GAME_CONFIG.physics.maxLaunchSpeed,
   );
 
-  state.projectile = {
+  let totalShots = 1;
+  let damage: number = GAME_CONFIG.weapon.baseDamage;
+  let isPowerShot = false;
+
+  if (state.activeTurnBuff === 'powerAttack' && shooter.inventory.powerAttack > 0) {
+    shooter.inventory.powerAttack -= 1;
+    damage = Math.round(GAME_CONFIG.weapon.baseDamage * GAME_CONFIG.items.powerAttack.damageMultiplier);
+    isPowerShot = true;
+  } else if (state.activeTurnBuff === 'doubleShot' && shooter.inventory.doubleShot > 0) {
+    shooter.inventory.doubleShot -= 1;
+    totalShots = GAME_CONFIG.items.doubleShot.projectileCount;
+    damage = Math.round(GAME_CONFIG.weapon.baseDamage * GAME_CONFIG.items.doubleShot.damageMultiplier);
+  }
+
+  const firstProjectile: ActiveProjectile = {
     x: shooter.muzzle.x,
     y: shooter.muzzle.y,
     vx: velocity.vx,
     vy: velocity.vy,
     radius: GAME_CONFIG.weapon.radius,
+    ownerId: shooter.id,
+    weaponId: shooter.weaponId,
+    damage,
+    isPowerShot,
     trail: [{ x: shooter.muzzle.x, y: shooter.muzzle.y }],
   };
+
+  state.projectiles = [firstProjectile];
+  state.pendingVolley =
+    totalShots > 1
+      ? {
+          remainingShots: totalShots - 1,
+          cooldownSec: GAME_CONFIG.items.doubleShot.intervalSec,
+          ownerId: shooter.id,
+          weaponId: shooter.weaponId,
+          damage,
+          isPowerShot,
+          spawnX: shooter.muzzle.x,
+          spawnY: shooter.muzzle.y,
+          vx: velocity.vx,
+          vy: velocity.vy,
+          radius: GAME_CONFIG.weapon.radius,
+        }
+      : null;
+
+  state.activeTurnBuff = null;
   state.phase = 'flying';
   state.shotCount += 1;
   return true;
 }
 
-/** Advances charging, active projectile flight, collision resolution, and feedback timers. */
+/** Advances charging, active projectile volleys, collisions, turn switching, and feedback timers. */
 export function advanceGame(
   state: GameState,
   dt: number,
@@ -162,12 +330,16 @@ export function advanceGame(
     }
   }
 
+  if (state.phase === 'game_over') {
+    return null;
+  }
+
   if (state.phase === 'charging') {
     updateCharge(state, dt);
     return null;
   }
 
-  if (state.phase !== 'flying' || !state.projectile) {
+  if (state.phase !== 'flying') {
     return null;
   }
 
@@ -178,63 +350,131 @@ export function advanceGame(
     GAME_CONFIG.physics.windForcePerLevel,
   );
 
-  const evaluation = evaluateShotStep(
-    state.projectile,
-    windAccel,
-    GAME_CONFIG.physics.gravity,
-    dt,
-    {
-      width: GAME_CONFIG.canvas.width,
-      groundY: GAME_CONFIG.canvas.groundY,
-      obstacle: state.obstacle,
-      target: targetPlayer.hitbox,
-    },
-    GAME_CONFIG.physics.subStepSec,
-  );
+  const surviving: ActiveProjectile[] = [];
+  let resolvedOutcome: ResolvedShotOutcome | null = null;
 
-  if (evaluation.outcome === 'flying') {
-    const nextTrail = state.projectile.trail;
-    nextTrail.push({ x: evaluation.projectile.x, y: evaluation.projectile.y });
-    if (nextTrail.length > GAME_CONFIG.weapon.trailMaxPoints) {
-      nextTrail.shift();
+  for (const projectile of state.projectiles) {
+    const evaluation = evaluateShotStep(
+      projectile,
+      windAccel,
+      GAME_CONFIG.physics.gravity,
+      dt,
+      {
+        width: GAME_CONFIG.canvas.width,
+        groundY: GAME_CONFIG.canvas.groundY,
+        obstacle: state.obstacle,
+        target: targetPlayer.hitbox,
+      },
+      GAME_CONFIG.physics.subStepSec,
+    );
+
+    if (evaluation.outcome === 'flying') {
+      const nextTrail = projectile.trail;
+      nextTrail.push({ x: evaluation.projectile.x, y: evaluation.projectile.y });
+      if (nextTrail.length > GAME_CONFIG.weapon.trailMaxPoints) {
+        nextTrail.shift();
+      }
+      surviving.push({
+        ...projectile,
+        ...evaluation.projectile,
+        trail: nextTrail,
+      });
+      continue;
     }
-    state.projectile = {
-      ...evaluation.projectile,
-      trail: nextTrail,
-    };
-    return 'flying';
+
+    resolvedOutcome = evaluation.outcome;
+
+    if (evaluation.outcome === 'hit_target') {
+      applyDamage(targetPlayer, projectile.damage);
+      state.lastFeedback = {
+        outcome: 'hit_target',
+        impactPoint: evaluation.impactPoint,
+        amount: projectile.damage,
+        isPowerShot: projectile.isPowerShot,
+        remainingSec: GAME_CONFIG.environment.feedbackDurationSec,
+      };
+
+      if (targetPlayer.hp <= 0) {
+        state.winnerId = state.activePlayerId;
+        state.phase = 'game_over';
+        state.projectiles = [];
+        state.pendingVolley = null;
+        state.chargePower = 0;
+        state.activeTurnBuff = null;
+        return 'hit_target';
+      }
+    } else {
+      state.lastFeedback = {
+        outcome: evaluation.outcome,
+        impactPoint: evaluation.impactPoint,
+        amount: null,
+        isPowerShot: projectile.isPowerShot,
+        remainingSec: GAME_CONFIG.environment.feedbackDurationSec,
+      };
+    }
   }
 
-  if (evaluation.outcome === 'hit_target') {
-    applyDamage(targetPlayer, GAME_CONFIG.weapon.baseDamage);
-    state.targetDefeated = targetPlayer.hp <= 0;
+  state.projectiles = surviving;
+
+  // Spawn queued double-shot follow-up projectiles once the interval elapses.
+  if (state.pendingVolley) {
+    state.pendingVolley.cooldownSec -= dt;
+    while (state.pendingVolley && state.pendingVolley.cooldownSec <= 0) {
+      const volley = state.pendingVolley;
+      state.projectiles.push({
+        x: volley.spawnX,
+        y: volley.spawnY,
+        vx: volley.vx,
+        vy: volley.vy,
+        radius: volley.radius,
+        ownerId: volley.ownerId,
+        weaponId: volley.weaponId,
+        damage: volley.damage,
+        isPowerShot: volley.isPowerShot,
+        trail: [{ x: volley.spawnX, y: volley.spawnY }],
+      });
+      volley.remainingShots -= 1;
+      if (volley.remainingShots <= 0) {
+        state.pendingVolley = null;
+      } else {
+        volley.cooldownSec += GAME_CONFIG.items.doubleShot.intervalSec;
+      }
+    }
   }
 
-  state.lastFeedback = {
-    outcome: evaluation.outcome,
-    impactPoint: evaluation.impactPoint,
-    remainingSec: GAME_CONFIG.environment.feedbackDurationSec,
-  };
-  state.projectile = null;
-  state.chargePower = 0;
-  state.phase = 'idle';
-  state.windLevel = generateRandomWind(
-    GAME_CONFIG.physics.windMinLevel,
-    GAME_CONFIG.physics.windMaxLevel,
-    rng,
-  );
+  if (state.projectiles.length === 0 && state.pendingVolley === null) {
+    completeTurn(state, rng);
+    return resolvedOutcome ?? 'out_of_bounds';
+  }
 
-  return evaluation.outcome;
+  return resolvedOutcome ?? 'flying';
 }
 
-/** Resets P2 HP and active shot state so Phase 1 MVP can be tested repeatedly without reload. */
-export function resetTargetForMvp(state: GameState, rng: () => number = Math.random): void {
+/** Fully resets both players, inventories, round counter, winner state, and wind for a new match. */
+export function restartGame(state: GameState, rng: () => number = Math.random): void {
+  const freshInventoryP1 = createInitialInventory();
+  const freshInventoryP2 = createInitialInventory();
+
+  state.players.p1.hp = state.players.p1.maxHp;
+  state.players.p1.inventory.doubleShot = freshInventoryP1.doubleShot;
+  state.players.p1.inventory.powerAttack = freshInventoryP1.powerAttack;
+  state.players.p1.inventory.heal = freshInventoryP1.heal;
+
   state.players.p2.hp = state.players.p2.maxHp;
-  state.targetDefeated = false;
-  state.projectile = null;
-  state.chargePower = 0;
+  state.players.p2.inventory.doubleShot = freshInventoryP2.doubleShot;
+  state.players.p2.inventory.powerAttack = freshInventoryP2.powerAttack;
+  state.players.p2.inventory.heal = freshInventoryP2.heal;
+
   state.phase = 'idle';
+  state.activePlayerId = 'p1';
+  state.roundNumber = 1;
+  state.chargePower = 0;
+  state.activeTurnBuff = null;
+  state.projectiles = [];
+  state.pendingVolley = null;
   state.lastFeedback = null;
+  state.winnerId = null;
+  state.shotCount = 0;
   state.windLevel = generateRandomWind(
     GAME_CONFIG.physics.windMinLevel,
     GAME_CONFIG.physics.windMaxLevel,

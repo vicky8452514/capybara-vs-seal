@@ -1,7 +1,10 @@
-// Centralized configuration for canvas geometry, physics constants, and entities.
+// Centralized configuration for canvas geometry, physics constants, items, and entities.
 
 export type PlayerId = 'p1' | 'p2';
 export type FacingDirection = 1 | -1;
+export type WeaponId = 'orange' | 'fish';
+export type BuffItemType = 'doubleShot' | 'powerAttack';
+export type ItemType = BuffItemType | 'heal';
 
 export interface RectBounds {
   readonly x: number;
@@ -25,12 +28,15 @@ export interface CharacterVisualConfig {
 export interface CharacterConfig {
   readonly id: PlayerId;
   readonly nameKey: 'capybara' | 'seal';
+  readonly weaponId: WeaponId;
   readonly facing: FacingDirection;
   readonly maxHp: number;
   readonly hitbox: RectBounds;
   readonly muzzleOffset: Point2D;
   readonly visual: CharacterVisualConfig;
 }
+
+export const ITEM_ORDER: readonly ItemType[] = ['doubleShot', 'powerAttack', 'heal'] as const;
 
 export const GAME_CONFIG = {
   canvas: {
@@ -53,9 +59,43 @@ export const GAME_CONFIG = {
   weapon: {
     radius: 14,
     baseDamage: 25,
-    fillColor: '#ff8c1a',
-    strokeColor: '#b85300',
     trailMaxPoints: 28,
+    powerAuraColor: 'rgba(251, 146, 60, 0.5)',
+    powerAuraCoreColor: 'rgba(254, 240, 138, 0.85)',
+    powerTrailColor: 'rgba(251, 191, 36, 0.72)',
+    powerAuraRadiusScale: 1.5,
+    visuals: {
+      orange: {
+        fillColor: '#ff8c1a',
+        strokeColor: '#b85300',
+        leafColor: '#3b8c2a',
+      },
+      fish: {
+        bodyColor: '#60a5fa',
+        bellyColor: '#dbeafe',
+        finColor: '#2563eb',
+        strokeColor: '#1e3a8a',
+        eyeColor: '#0f172a',
+      },
+    },
+  },
+  items: {
+    initialInventory: {
+      doubleShot: 1,
+      powerAttack: 1,
+      heal: 1,
+    } satisfies Record<ItemType, number>,
+    doubleShot: {
+      projectileCount: 2,
+      intervalSec: 0.25,
+      damageMultiplier: 1.0,
+    },
+    powerAttack: {
+      damageMultiplier: 1.6,
+    },
+    heal: {
+      amount: 30,
+    },
   },
   obstacle: {
     hitbox: {
@@ -72,6 +112,7 @@ export const GAME_CONFIG = {
     p1: {
       id: 'p1',
       nameKey: 'capybara',
+      weaponId: 'orange',
       facing: 1,
       maxHp: 100,
       hitbox: { x: 140, y: 560, width: 80, height: 80 },
@@ -86,6 +127,7 @@ export const GAME_CONFIG = {
     p2: {
       id: 'p2',
       nameKey: 'seal',
+      weaponId: 'fish',
       facing: -1,
       maxHp: 100,
       hitbox: { x: 1060, y: 560, width: 80, height: 80 },

@@ -1,4 +1,4 @@
-// Stage 1 pure-code automated tests covering physics, wind, collisions, state, and i18n parity.
+// Stage 1 pure-code automated tests covering physics, wind, collisions, 2P turns, items, and i18n parity.
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,33 +12,45 @@ import {
   stepProjectileMotion,
   windLevelToAcceleration,
 } from '../src/core/physics.ts';
+import type { ShotOutcome } from '../src/core/physics.ts';
 import {
   advanceGame,
   applyDamage,
+  applyHeal,
+  canUseItem,
   createInitialGameState,
   releaseCharge,
-  resetTargetForMvp,
+  restartGame,
   startCharge,
   updateCharge,
+  useItem,
 } from '../src/core/gameState.ts';
 import { zhTW } from '../src/i18n/zh-TW.ts';
 import { en } from '../src/i18n/en.ts';
-import { useLanguage } from '../src/i18n/useLanguage.ts';
+import { formatMessage, useLanguage } from '../src/i18n/useLanguage.ts';
 
-/** Simulates a full shot until resolution or timeout using fixed frame steps. */
-function simulateUntilResolved(
+/** Simulates a full flying turn (including double-shot volleys) until idle or game_over. */
+function simulateTurnUntilResolved(
   state: ReturnType<typeof createInitialGameState>,
   rng: () => number = () => 0.5,
   dt = 1 / 60,
-  maxSteps = 600,
-) {
+  maxSteps = 900,
+): { outcomes: Exclude<ShotOutcome, 'flying'>[]; maxAirborne: number } {
+  const outcomes: Exclude<ShotOutcome, 'flying'>[] = [];
+  let maxAirborne = state.projectiles.length;
+
   for (let i = 0; i < maxSteps; i += 1) {
     const outcome = advanceGame(state, dt, rng);
+    maxAirborne = Math.max(maxAirborne, state.projectiles.length);
     if (outcome !== null && outcome !== 'flying') {
-      return outcome;
+      outcomes.push(outcome);
+    }
+    if (state.phase !== 'flying') {
+      break;
     }
   }
-  return 'flying';
+
+  return { outcomes, maxAirborne };
 }
 
 /** Collects sorted dot-separated leaf paths from a nested translation object. */
@@ -77,8 +89,8 @@ describe('Physics formulas & kinematics', () => {
 
     assert.deepEqual(under, zero);
     assert.deepEqual(over, full);
-    assert.ok(Math.hypot(zero.vx, zero.vy) - minLaunchSpeed < 1e-9);
-    assert.ok(Math.hypot(full.vx, full.vy) - maxLaunchSpeed < 1e-9);
+    assert.ok(Math.abs(Math.hypot(zero.vx, zero.vy) - minLaunchSpeed) < 1e-9);
+    assert.ok(Math.abs(Math.hypot(full.vx, full.vy) - maxLaunchSpeed) < 1e-9);
   });
 
   it('matches exact analytical parabola equations under gravity and wind', () => {
@@ -189,53 +201,37 @@ describe('Collision detection & anti-tunneling', () => {
   });
 });
 
-describe('Game state machine & HP deduction', () => {
-  it('blocks low-power shots at the central obstacle without damaging P2', () => {
+describe('2-player turn switching & full-round wind cycle', () => {
+  it('keeps wind unchanged between P1 and P2 in the same round, then refreshes wind on Round 2', () => {
     const state = createInitialGameState(() => 0.5);
+    assert.equal(state.activePlayerId, 'p1');
+    assert.equal(state.roundNumber, 1);
     assert.equal(state.windLevel, 0);
 
+    // P1 fires low-power shot into central obstacle.
     assert.equal(startCharge(state), true);
     updateCharge(state, 0.32 / GAME_CONFIG.physics.chargeRatePerSecond);
     assert.equal(releaseCharge(state), true);
+    const p1Result = simulateTurnUntilResolved(state, () => 0.85);
 
-    const outcome = simulateUntilResolved(state, () => 0.75);
-    assert.equal(outcome, 'hit_obstacle');
+    assert.deepEqual(p1Result.outcomes, ['hit_obstacle']);
     assert.equal(state.players.p2.hp, GAME_CONFIG.players.p2.maxHp);
-    assert.equal(state.phase, 'idle');
-    assert.notEqual(state.windLevel, 0);
-  });
+    assert.equal(state.activePlayerId, 'p2');
+    assert.equal(state.roundNumber, 1);
+    assert.equal(state.windLevel, 0);
 
-  it('hits P2 on sweet-spot zero-wind charge, deducts HP, and handles defeat + MVP reset', () => {
-    const state = createInitialGameState(() => 0.5);
-    const hitsToDefeat = Math.ceil(GAME_CONFIG.players.p2.maxHp / GAME_CONFIG.weapon.baseDamage);
-
-    for (let shot = 1; shot <= hitsToDefeat; shot += 1) {
-      state.windLevel = 0;
-      assert.equal(startCharge(state), true);
-      updateCharge(state, 0.58 / GAME_CONFIG.physics.chargeRatePerSecond);
-      assert.equal(releaseCharge(state), true);
-
-      const outcome = simulateUntilResolved(state, () => 0.5);
-      assert.equal(outcome, 'hit_target');
-      const expectedHp = Math.max(
-        0,
-        GAME_CONFIG.players.p2.maxHp - shot * GAME_CONFIG.weapon.baseDamage,
-      );
-      assert.equal(state.players.p2.hp, expectedHp);
-    }
-
-    assert.equal(state.players.p2.hp, 0);
-    assert.equal(state.targetDefeated, true);
-    assert.equal(startCharge(state), false);
-
-    // Extra damage never makes HP negative.
-    assert.equal(applyDamage(state.players.p2, 50), 0);
-
-    resetTargetForMvp(state, () => 0.25);
-    assert.equal(state.players.p2.hp, GAME_CONFIG.players.p2.maxHp);
-    assert.equal(state.targetDefeated, false);
-    assert.equal(state.phase, 'idle');
+    // P2 fires sweet-spot leftward fish shot and hits P1; round advances and wind refreshes.
     assert.equal(startCharge(state), true);
+    updateCharge(state, 0.58 / GAME_CONFIG.physics.chargeRatePerSecond);
+    assert.equal(releaseCharge(state), true);
+    assert.equal(state.projectiles[0]?.weaponId, 'fish');
+    const p2Result = simulateTurnUntilResolved(state, () => 0.85);
+
+    assert.deepEqual(p2Result.outcomes, ['hit_target']);
+    assert.equal(state.players.p1.hp, GAME_CONFIG.players.p1.maxHp - GAME_CONFIG.weapon.baseDamage);
+    assert.equal(state.activePlayerId, 'p1');
+    assert.equal(state.roundNumber, 2);
+    assert.notEqual(state.windLevel, 0);
   });
 
   it('resolves minimal power on ground and extreme power out of bounds', () => {
@@ -243,18 +239,173 @@ describe('Game state machine & HP deduction', () => {
     startCharge(groundState);
     updateCharge(groundState, 0.05 / GAME_CONFIG.physics.chargeRatePerSecond);
     releaseCharge(groundState);
-    assert.equal(simulateUntilResolved(groundState, () => 0.5), 'hit_ground');
+    assert.deepEqual(simulateTurnUntilResolved(groundState, () => 0.5).outcomes, ['hit_ground']);
+    assert.equal(groundState.activePlayerId, 'p2');
 
     const oobState = createInitialGameState(() => 0.99);
     startCharge(oobState);
     updateCharge(oobState, 5.0);
     assert.equal(oobState.chargePower, 1);
     releaseCharge(oobState);
-    assert.equal(simulateUntilResolved(oobState, () => 0.5), 'out_of_bounds');
+    assert.deepEqual(simulateTurnUntilResolved(oobState, () => 0.5).outcomes, ['out_of_bounds']);
   });
 });
 
-describe('Multi-language i18n key parity & controller', () => {
+describe('Item system (Power Attack, Double Shot, Heal)', () => {
+  it('supports pre-selection, cancellation, non-stacking buff switch, and 1.6x Power Attack damage', () => {
+    const state = createInitialGameState(() => 0.5);
+
+    // Pre-select Double Shot, toggle off, then switch cleanly to Power Attack without stacking.
+    assert.equal(useItem(state, 'doubleShot'), true);
+    assert.equal(state.activeTurnBuff, 'doubleShot');
+    assert.equal(useItem(state, 'doubleShot'), true);
+    assert.equal(state.activeTurnBuff, null);
+
+    assert.equal(useItem(state, 'doubleShot'), true);
+    assert.equal(useItem(state, 'powerAttack'), true);
+    assert.equal(state.activeTurnBuff, 'powerAttack');
+    assert.equal(state.players.p1.inventory.doubleShot, 1);
+    assert.equal(state.players.p1.inventory.powerAttack, 1);
+
+    // Opponent cannot activate items off-turn.
+    assert.equal(canUseItem(state, 'p2', 'powerAttack'), false);
+
+    // Releasing consumes Power Attack stock and deals 1.6x damage (40).
+    assert.equal(startCharge(state), true);
+    assert.equal(useItem(state, 'doubleShot'), false);
+    updateCharge(state, 0.58 / GAME_CONFIG.physics.chargeRatePerSecond);
+    assert.equal(releaseCharge(state), true);
+    assert.equal(state.players.p1.inventory.powerAttack, 0);
+    assert.equal(state.players.p1.inventory.doubleShot, 1);
+    assert.equal(state.activeTurnBuff, null);
+
+    const { outcomes } = simulateTurnUntilResolved(state, () => 0.5);
+    const expectedDamage = Math.round(
+      GAME_CONFIG.weapon.baseDamage * GAME_CONFIG.items.powerAttack.damageMultiplier,
+    );
+    assert.deepEqual(outcomes, ['hit_target']);
+    assert.equal(state.players.p2.hp, GAME_CONFIG.players.p2.maxHp - expectedDamage);
+    assert.equal(state.lastFeedback?.isPowerShot, true);
+    assert.equal(state.lastFeedback?.amount, expectedDamage);
+
+    // Advance P2 turn back to P1 and verify spent Power Attack cannot be reused.
+    state.activePlayerId = 'p1';
+    assert.equal(canUseItem(state, 'p1', 'powerAttack'), false);
+    assert.equal(useItem(state, 'powerAttack'), false);
+  });
+
+  it('launches two sequential projectiles for Double Shot that both damage target independently', () => {
+    const state = createInitialGameState(() => 0.5);
+    assert.equal(useItem(state, 'doubleShot'), true);
+    assert.equal(startCharge(state), true);
+    updateCharge(state, 0.58 / GAME_CONFIG.physics.chargeRatePerSecond);
+    assert.equal(releaseCharge(state), true);
+
+    assert.equal(state.players.p1.inventory.doubleShot, 0);
+    assert.equal(state.projectiles.length, 1);
+    assert.notEqual(state.pendingVolley, null);
+
+    const { outcomes, maxAirborne } = simulateTurnUntilResolved(state, () => 0.5);
+    assert.equal(maxAirborne, 2);
+    assert.deepEqual(outcomes, ['hit_target', 'hit_target']);
+    assert.equal(
+      state.players.p2.hp,
+      GAME_CONFIG.players.p2.maxHp - GAME_CONFIG.weapon.baseDamage * 2,
+    );
+    assert.equal(state.activePlayerId, 'p2');
+    assert.equal(state.phase, 'idle');
+  });
+
+  it('ends the match immediately if the first projectile of a Double Shot KOs the opponent', () => {
+    const state = createInitialGameState(() => 0.5);
+    state.players.p2.hp = 20;
+
+    assert.equal(useItem(state, 'doubleShot'), true);
+    assert.equal(startCharge(state), true);
+    updateCharge(state, 0.58 / GAME_CONFIG.physics.chargeRatePerSecond);
+    assert.equal(releaseCharge(state), true);
+
+    const { outcomes } = simulateTurnUntilResolved(state, () => 0.5);
+    assert.deepEqual(outcomes, ['hit_target']);
+    assert.equal(state.players.p2.hp, 0);
+    assert.equal(state.phase, 'game_over');
+    assert.equal(state.winnerId, 'p1');
+    assert.equal(state.projectiles.length, 0);
+    assert.equal(state.pendingVolley, null);
+  });
+
+  it('blocks Heal at full HP, heals +30 clamped to maxHp when damaged, and ends the turn immediately', () => {
+    const state = createInitialGameState(() => 0.5);
+
+    // Full HP guard prevents wasting Heal.
+    assert.equal(canUseItem(state, 'p1', 'heal'), false);
+    assert.equal(useItem(state, 'heal'), false);
+    assert.equal(state.players.p1.inventory.heal, 1);
+    assert.equal(state.activePlayerId, 'p1');
+
+    // Damage P1, arm a buff, then use Heal: unspent buff stays intact, HP restores, turn passes to P2 without changing wind.
+    state.players.p1.hp = 55;
+    assert.equal(useItem(state, 'powerAttack'), true);
+    assert.equal(useItem(state, 'heal', () => 0.9), true);
+    assert.equal(state.players.p1.hp, 85);
+    assert.equal(state.players.p1.inventory.heal, 0);
+    assert.equal(state.players.p1.inventory.powerAttack, 1);
+    assert.equal(state.activeTurnBuff, null);
+    assert.equal(state.lastFeedback?.outcome, 'healed');
+    assert.equal(state.lastFeedback?.amount, GAME_CONFIG.items.heal.amount);
+    assert.equal(state.activePlayerId, 'p2');
+    assert.equal(state.roundNumber, 1);
+    assert.equal(state.windLevel, 0);
+
+    // P2 heals near maxHp -> clamps to maxHp, advances round, and refreshes wind.
+    state.players.p2.hp = 85;
+    assert.equal(useItem(state, 'heal', () => 0.9), true);
+    assert.equal(state.players.p2.hp, GAME_CONFIG.players.p2.maxHp);
+    assert.equal(state.lastFeedback?.amount, 15);
+    assert.equal(state.activePlayerId, 'p1');
+    assert.equal(state.roundNumber, 2);
+    assert.notEqual(state.windLevel, 0);
+
+    // Direct helper check for applyHeal clamping.
+    assert.equal(applyHeal(state.players.p2, 40), 0);
+  });
+});
+
+describe('Win/loss detection & full match restart', () => {
+  it('locks gameplay on game_over and fully resets all match state on restartGame', () => {
+    const state = createInitialGameState(() => 0.5);
+    state.players.p2.hp = 40;
+
+    // P1 finishes P2 with Power Attack (40 DMG).
+    assert.equal(useItem(state, 'powerAttack'), true);
+    assert.equal(startCharge(state), true);
+    updateCharge(state, 0.58 / GAME_CONFIG.physics.chargeRatePerSecond);
+    assert.equal(releaseCharge(state), true);
+    simulateTurnUntilResolved(state, () => 0.5);
+
+    assert.equal(state.players.p2.hp, 0);
+    assert.equal(state.phase, 'game_over');
+    assert.equal(state.winnerId, 'p1');
+    assert.equal(startCharge(state), false);
+    assert.equal(useItem(state, 'doubleShot'), false);
+    assert.equal(applyDamage(state.players.p2, 50), 0);
+
+    // Restart resets both players, inventories, round counter, winner, and wind.
+    restartGame(state, () => 0.25);
+    assert.equal(state.phase, 'idle');
+    assert.equal(state.activePlayerId, 'p1');
+    assert.equal(state.roundNumber, 1);
+    assert.equal(state.winnerId, null);
+    assert.equal(state.players.p1.hp, GAME_CONFIG.players.p1.maxHp);
+    assert.equal(state.players.p2.hp, GAME_CONFIG.players.p2.maxHp);
+    assert.deepEqual(state.players.p1.inventory, GAME_CONFIG.items.initialInventory);
+    assert.deepEqual(state.players.p2.inventory, GAME_CONFIG.items.initialInventory);
+    assert.equal(state.shotCount, 0);
+    assert.equal(startCharge(state), true);
+  });
+});
+
+describe('Multi-language i18n key parity, formatting & controller', () => {
   it('ensures zh-TW and en dictionaries share exact keys with non-empty values', () => {
     const zhKeys = collectKeyPaths(zhTW as unknown as Record<string, unknown>);
     const enKeys = collectKeyPaths(en as unknown as Record<string, unknown>);
@@ -277,11 +428,23 @@ describe('Multi-language i18n key parity & controller', () => {
     assertNonEmptyLeaves(en as unknown as Record<string, unknown>, 'en');
   });
 
+  it('interpolates localized message templates cleanly', () => {
+    assert.equal(
+      formatMessage(zhTW.gameOver.winnerTemplate, { player: zhTW.players.capybara }),
+      '水豚 獲勝！',
+    );
+    assert.equal(
+      formatMessage(en.gameOver.winnerTemplate, { player: en.players.seal }),
+      'Harp Seal Wins!',
+    );
+  });
+
   it('defaults to zh-TW and switches locales cleanly via useLanguage().target()', () => {
     const lang = useLanguage();
     lang.setLocale('zh-TW');
     assert.equal(lang.getLocale(), 'zh-TW');
     assert.equal(lang.target().players.capybara, zhTW.players.capybara);
+    assert.equal(lang.target().weapons.fish, zhTW.weapons.fish);
 
     const observed: string[] = [];
     const unsubscribe = lang.subscribe((next) => observed.push(next));
@@ -289,6 +452,7 @@ describe('Multi-language i18n key parity & controller', () => {
     lang.setLocale('en');
     assert.equal(lang.getLocale(), 'en');
     assert.equal(lang.target().players.capybara, en.players.capybara);
+    assert.equal(lang.target().weapons.fish, en.weapons.fish);
     assert.deepEqual(observed, ['en']);
 
     unsubscribe();

@@ -1,42 +1,66 @@
-// HUD overlay component displaying HP bars, wind gauge, controls hint, and MVP reset button.
+// HUD overlay component displaying HP bars, turn indicators, items, wind/round gauge, language toggle, and match-over modal.
 
 import './GameHUD.css';
-import { GAME_CONFIG } from '../config/gameConfig.ts';
+import { GAME_CONFIG, ITEM_ORDER } from '../config/gameConfig.ts';
+import type { BuffItemType, ItemType, PlayerId } from '../config/gameConfig.ts';
+import { canUseItem } from '../core/gameState.ts';
 import type { GameState } from '../core/gameState.ts';
-import { useLanguage } from '../i18n/useLanguage.ts';
+import { formatMessage, useLanguage } from '../i18n/useLanguage.ts';
 import type { SupportedLocale } from '../i18n/useLanguage.ts';
+import type { TranslationSchema } from '../i18n/zh-TW.ts';
 
 export interface GameHUDHandlers {
-  readonly onResetTarget: () => void;
+  readonly onUseItem: (item: ItemType) => void;
+  readonly onRestart: () => void;
+  readonly onToggleLanguage: () => void;
+}
+
+interface ItemButtonRefs {
+  readonly buttonEl: HTMLButtonElement;
+  readonly nameEl: HTMLSpanElement;
+  readonly stockEl: HTMLSpanElement;
+  readonly descEl: HTMLSpanElement;
+}
+
+interface PlayerCardRefs {
+  readonly cardEl: HTMLDivElement;
+  readonly badgeEl: HTMLSpanElement;
+  readonly nameEl: HTMLSpanElement;
+  readonly turnTagEl: HTMLSpanElement;
+  readonly hpTextEl: HTMLSpanElement;
+  readonly hpFillEl: HTMLDivElement;
+  readonly itemButtons: Record<ItemType, ItemButtonRefs>;
 }
 
 export class GameHUD {
   public readonly element: HTMLDivElement;
 
-  private readonly p1BadgeEl: HTMLSpanElement;
-  private readonly p1NameEl: HTMLSpanElement;
-  private readonly p1HpTextEl: HTMLSpanElement;
-  private readonly p1HpFillEl: HTMLDivElement;
-
-  private readonly p2BadgeEl: HTMLSpanElement;
-  private readonly p2NameEl: HTMLSpanElement;
-  private readonly p2HpTextEl: HTMLSpanElement;
-  private readonly p2HpFillEl: HTMLDivElement;
-
+  private readonly playerCards: Record<PlayerId, PlayerCardRefs>;
+  private readonly roundEl: HTMLDivElement;
   private readonly windLabelEl: HTMLDivElement;
   private readonly windReadoutEl: HTMLDivElement;
   private readonly windBarEl: HTMLDivElement;
+  private readonly langButtonEl: HTMLButtonElement;
+  private readonly restartTopButtonEl: HTMLButtonElement;
 
   private readonly hintPillEl: HTMLDivElement;
-  private readonly resetButtonEl: HTMLButtonElement;
+  private readonly gameOverOverlayEl: HTMLDivElement;
+  private readonly gameOverTitleEl: HTMLDivElement;
+  private readonly gameOverWinnerEl: HTMLDivElement;
+  private readonly gameOverSummaryEl: HTMLDivElement;
+  private readonly playAgainButtonEl: HTMLButtonElement;
 
   private cachedLocale: SupportedLocale | null = null;
   private cachedP1Hp = -1;
   private cachedP2Hp = -1;
   private cachedWind = Number.NaN;
+  private cachedRound = -1;
+  private cachedActivePlayer: PlayerId | null = null;
+  private cachedActiveBuff: BuffItemType | null = null;
   private cachedPowerPct = -1;
   private cachedPhase: GameState['phase'] | null = null;
-  private cachedDefeated: boolean | null = null;
+  private cachedWinnerId: PlayerId | null = null;
+  private cachedInventoryKey = '';
 
   constructor(handlers: GameHUDHandlers) {
     this.element = document.createElement('div');
@@ -45,19 +69,28 @@ export class GameHUD {
     const topBar = document.createElement('div');
     topBar.className = 'game-hud-top';
 
-    // P1 card.
-    const p1Card = this.createPlayerCard('p1');
-    this.p1BadgeEl = p1Card.badgeEl;
-    this.p1NameEl = p1Card.nameEl;
-    this.p1HpTextEl = p1Card.hpTextEl;
-    this.p1HpFillEl = p1Card.hpFillEl;
+    const p1Card = this.createPlayerCard('p1', handlers);
+    const p2Card = this.createPlayerCard('p2', handlers);
+    this.playerCards = { p1: p1Card, p2: p2Card };
 
-    // Wind center panel.
+    // Center column: round + wind panel and compact utility buttons.
+    const centerCol = document.createElement('div');
+    centerCol.className = 'hud-center-column';
+
     const windPanel = document.createElement('div');
     windPanel.className = 'hud-wind-panel';
 
+    const windMeta = document.createElement('div');
+    windMeta.className = 'hud-wind-meta';
+
+    this.roundEl = document.createElement('div');
+    this.roundEl.className = 'hud-round-tag';
+    this.roundEl.dataset.testid = 'round-indicator';
+
     this.windLabelEl = document.createElement('div');
     this.windLabelEl.className = 'hud-wind-label';
+
+    windMeta.append(this.roundEl, this.windLabelEl);
 
     this.windReadoutEl = document.createElement('div');
     this.windReadoutEl.className = 'hud-wind-readout';
@@ -71,37 +104,96 @@ export class GameHUD {
     this.windBarEl.className = 'hud-wind-bar';
     windGauge.append(centerMark, this.windBarEl);
 
-    windPanel.append(this.windLabelEl, this.windReadoutEl, windGauge);
+    windPanel.append(windMeta, this.windReadoutEl, windGauge);
 
-    // P2 card.
-    const p2Card = this.createPlayerCard('p2');
-    this.p2BadgeEl = p2Card.badgeEl;
-    this.p2NameEl = p2Card.nameEl;
-    this.p2HpTextEl = p2Card.hpTextEl;
-    this.p2HpFillEl = p2Card.hpFillEl;
+    const utilityRow = document.createElement('div');
+    utilityRow.className = 'hud-utility-row';
 
-    topBar.append(p1Card.cardEl, windPanel, p2Card.cardEl);
+    this.langButtonEl = document.createElement('button');
+    this.langButtonEl.type = 'button';
+    this.langButtonEl.className = 'hud-utility-btn';
+    this.langButtonEl.dataset.testid = 'lang-toggle-btn';
+    this.langButtonEl.addEventListener('pointerdown', (event) => {
+      event.stopPropagation();
+    });
+    this.langButtonEl.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.langButtonEl.blur();
+      handlers.onToggleLanguage();
+    });
 
-    // Bottom hint and MVP reset controls.
+    this.restartTopButtonEl = document.createElement('button');
+    this.restartTopButtonEl.type = 'button';
+    this.restartTopButtonEl.className = 'hud-utility-btn hud-utility-btn--restart';
+    this.restartTopButtonEl.dataset.testid = 'restart-top-btn';
+    this.restartTopButtonEl.addEventListener('pointerdown', (event) => {
+      event.stopPropagation();
+    });
+    this.restartTopButtonEl.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.restartTopButtonEl.blur();
+      handlers.onRestart();
+    });
+
+    utilityRow.append(this.langButtonEl, this.restartTopButtonEl);
+    centerCol.append(windPanel, utilityRow);
+
+    topBar.append(p1Card.cardEl, centerCol, p2Card.cardEl);
+
+    // Bottom single-line turn & power hint pill.
     const bottomBar = document.createElement('div');
     bottomBar.className = 'game-hud-bottom';
 
     this.hintPillEl = document.createElement('div');
     this.hintPillEl.className = 'hud-hint-pill';
     this.hintPillEl.dataset.testid = 'controls-hint';
+    bottomBar.appendChild(this.hintPillEl);
 
-    this.resetButtonEl = document.createElement('button');
-    this.resetButtonEl.type = 'button';
-    this.resetButtonEl.className = 'hud-reset-btn';
-    this.resetButtonEl.dataset.testid = 'reset-target-btn';
-    this.resetButtonEl.hidden = true;
-    this.resetButtonEl.addEventListener('click', () => {
-      this.resetButtonEl.blur();
-      handlers.onResetTarget();
+    // Match-over overlay modal.
+    this.gameOverOverlayEl = document.createElement('div');
+    this.gameOverOverlayEl.className = 'hud-gameover-overlay';
+    this.gameOverOverlayEl.dataset.testid = 'gameover-overlay';
+    this.gameOverOverlayEl.hidden = true;
+    this.gameOverOverlayEl.addEventListener('pointerdown', (event) => {
+      event.stopPropagation();
     });
 
-    bottomBar.append(this.hintPillEl, this.resetButtonEl);
-    this.element.append(topBar, bottomBar);
+    const modalCard = document.createElement('div');
+    modalCard.className = 'hud-gameover-card';
+
+    this.gameOverTitleEl = document.createElement('div');
+    this.gameOverTitleEl.className = 'hud-gameover-title';
+
+    this.gameOverWinnerEl = document.createElement('div');
+    this.gameOverWinnerEl.className = 'hud-gameover-winner';
+    this.gameOverWinnerEl.dataset.testid = 'gameover-winner';
+
+    this.gameOverSummaryEl = document.createElement('div');
+    this.gameOverSummaryEl.className = 'hud-gameover-summary';
+    this.gameOverSummaryEl.dataset.testid = 'gameover-summary';
+
+    this.playAgainButtonEl = document.createElement('button');
+    this.playAgainButtonEl.type = 'button';
+    this.playAgainButtonEl.className = 'hud-play-again-btn';
+    this.playAgainButtonEl.dataset.testid = 'restart-match-btn';
+    this.playAgainButtonEl.addEventListener('pointerdown', (event) => {
+      event.stopPropagation();
+    });
+    this.playAgainButtonEl.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.playAgainButtonEl.blur();
+      handlers.onRestart();
+    });
+
+    modalCard.append(
+      this.gameOverTitleEl,
+      this.gameOverWinnerEl,
+      this.gameOverSummaryEl,
+      this.playAgainButtonEl,
+    );
+    this.gameOverOverlayEl.appendChild(modalCard);
+
+    this.element.append(topBar, bottomBar, this.gameOverOverlayEl);
   }
 
   /** Synchronizes HUD DOM nodes only when underlying state or locale changes. */
@@ -113,58 +205,71 @@ export class GameHUD {
 
     if (localeChanged) {
       this.cachedLocale = locale;
-      this.p1BadgeEl.textContent = copy.hud.p1Badge;
-      this.p1NameEl.textContent = copy.players[state.players.p1.nameKey];
-      this.p2BadgeEl.textContent = copy.hud.p2Badge;
-      this.p2NameEl.textContent = copy.players[state.players.p2.nameKey];
-      this.windLabelEl.textContent = copy.hud.wind;
-      this.resetButtonEl.textContent = copy.hud.resetTarget;
+      this.applyStaticCopy(state, copy);
     }
 
     if (localeChanged || state.players.p1.hp !== this.cachedP1Hp) {
       this.cachedP1Hp = state.players.p1.hp;
-      this.updateHpBar(
-        this.p1HpTextEl,
-        this.p1HpFillEl,
-        copy.hud.hp,
-        state.players.p1.hp,
-        state.players.p1.maxHp,
-      );
+      this.updateHpBar('p1', state, copy);
     }
 
     if (localeChanged || state.players.p2.hp !== this.cachedP2Hp) {
       this.cachedP2Hp = state.players.p2.hp;
-      this.updateHpBar(
-        this.p2HpTextEl,
-        this.p2HpFillEl,
-        copy.hud.hp,
-        state.players.p2.hp,
-        state.players.p2.maxHp,
-      );
+      this.updateHpBar('p2', state, copy);
+    }
+
+    if (localeChanged || state.roundNumber !== this.cachedRound) {
+      this.cachedRound = state.roundNumber;
+      this.roundEl.textContent = formatMessage(copy.hud.roundTemplate, {
+        round: state.roundNumber,
+      });
     }
 
     if (localeChanged || state.windLevel !== this.cachedWind) {
       this.cachedWind = state.windLevel;
-      this.updateWindDisplay(state.windLevel);
+      this.updateWindDisplay(state.windLevel, copy);
     }
 
+    const inventoryKey = [
+      state.players.p1.inventory.doubleShot,
+      state.players.p1.inventory.powerAttack,
+      state.players.p1.inventory.heal,
+      state.players.p2.inventory.doubleShot,
+      state.players.p2.inventory.powerAttack,
+      state.players.p2.inventory.heal,
+      state.players.p1.hp < state.players.p1.maxHp ? 1 : 0,
+      state.players.p2.hp < state.players.p2.maxHp ? 1 : 0,
+    ].join(',');
+
     const powerPct = Math.round(state.chargePower * 100);
-    if (
+    const turnUiChanged =
       localeChanged ||
+      state.activePlayerId !== this.cachedActivePlayer ||
+      state.activeTurnBuff !== this.cachedActiveBuff ||
       state.phase !== this.cachedPhase ||
-      powerPct !== this.cachedPowerPct ||
-      state.targetDefeated !== this.cachedDefeated
-    ) {
+      state.winnerId !== this.cachedWinnerId ||
+      inventoryKey !== this.cachedInventoryKey;
+
+    if (turnUiChanged) {
+      this.cachedActivePlayer = state.activePlayerId;
+      this.cachedActiveBuff = state.activeTurnBuff;
       this.cachedPhase = state.phase;
+      this.cachedWinnerId = state.winnerId;
+      this.cachedInventoryKey = inventoryKey;
+      this.updateTurnAndItems(state, copy);
+      this.updateGameOverOverlay(state, copy);
+    }
+
+    if (turnUiChanged || powerPct !== this.cachedPowerPct) {
       this.cachedPowerPct = powerPct;
-      this.cachedDefeated = state.targetDefeated;
-      this.updateFooter(state.phase, powerPct, state.targetDefeated);
+      this.updateFooter(state, powerPct, copy);
     }
   }
 
-  private createPlayerCard(id: 'p1' | 'p2') {
+  private createPlayerCard(id: PlayerId, handlers: GameHUDHandlers): PlayerCardRefs {
     const cardEl = document.createElement('div');
     cardEl.className = `hud-player-card hud-player-card--${id}`;
+    cardEl.dataset.testid = `${id}-card`;
 
     const headerEl = document.createElement('div');
     headerEl.className = 'hud-player-header';
@@ -178,7 +283,11 @@ export class GameHUD {
     const nameEl = document.createElement('span');
     nameEl.className = 'hud-player-name';
 
-    identityEl.append(badgeEl, nameEl);
+    const turnTagEl = document.createElement('span');
+    turnTagEl.className = 'hud-turn-tag';
+    turnTagEl.dataset.testid = `${id}-turn-tag`;
+
+    identityEl.append(badgeEl, nameEl, turnTagEl);
 
     const hpTextEl = document.createElement('span');
     hpTextEl.className = 'hud-hp-text';
@@ -193,28 +302,125 @@ export class GameHUD {
     hpFillEl.className = 'hud-hp-fill';
     hpTrackEl.appendChild(hpFillEl);
 
-    cardEl.append(headerEl, hpTrackEl);
-    return { cardEl, badgeEl, nameEl, hpTextEl, hpFillEl };
+    const itemRowEl = document.createElement('div');
+    itemRowEl.className = 'hud-item-row';
+
+    const itemButtons = {} as Record<ItemType, ItemButtonRefs>;
+    for (const itemType of ITEM_ORDER) {
+      const buttonEl = document.createElement('button');
+      buttonEl.type = 'button';
+      buttonEl.className = `hud-item-btn hud-item-btn--${itemType}`;
+      buttonEl.dataset.testid = `${id}-item-${itemType}`;
+      buttonEl.addEventListener('pointerdown', (event) => {
+        event.stopPropagation();
+      });
+      buttonEl.addEventListener('click', (event) => {
+        event.stopPropagation();
+        buttonEl.blur();
+        handlers.onUseItem(itemType);
+      });
+
+      const topLineEl = document.createElement('span');
+      topLineEl.className = 'hud-item-top';
+
+      const itemNameEl = document.createElement('span');
+      itemNameEl.className = 'hud-item-name';
+
+      const stockEl = document.createElement('span');
+      stockEl.className = 'hud-item-stock';
+
+      topLineEl.append(itemNameEl, stockEl);
+
+      const descEl = document.createElement('span');
+      descEl.className = 'hud-item-desc';
+
+      buttonEl.append(topLineEl, descEl);
+      itemRowEl.appendChild(buttonEl);
+
+      itemButtons[itemType] = {
+        buttonEl,
+        nameEl: itemNameEl,
+        stockEl,
+        descEl,
+      };
+    }
+
+    cardEl.append(headerEl, hpTrackEl, itemRowEl);
+    return {
+      cardEl,
+      badgeEl,
+      nameEl,
+      turnTagEl,
+      hpTextEl,
+      hpFillEl,
+      itemButtons,
+    };
   }
 
-  private updateHpBar(
-    textEl: HTMLSpanElement,
-    fillEl: HTMLDivElement,
-    hpLabel: string,
-    hp: number,
-    maxHp: number,
-  ): void {
-    const ratio = maxHp > 0 ? hp / maxHp : 0;
+  private applyStaticCopy(state: GameState, copy: TranslationSchema): void {
+    this.playerCards.p1.badgeEl.textContent = copy.hud.p1Badge;
+    this.playerCards.p1.nameEl.textContent = copy.players[state.players.p1.nameKey];
+    this.playerCards.p1.turnTagEl.textContent = copy.hud.activeTurnTag;
+
+    this.playerCards.p2.badgeEl.textContent = copy.hud.p2Badge;
+    this.playerCards.p2.nameEl.textContent = copy.players[state.players.p2.nameKey];
+    this.playerCards.p2.turnTagEl.textContent = copy.hud.activeTurnTag;
+
+    this.windLabelEl.textContent = copy.hud.wind;
+    this.langButtonEl.textContent = copy.hud.switchLanguage;
+    this.langButtonEl.setAttribute('aria-label', copy.hud.switchLanguageAria);
+    this.restartTopButtonEl.textContent = copy.hud.restart;
+
+    this.gameOverTitleEl.textContent = copy.gameOver.title;
+    this.playAgainButtonEl.textContent = copy.gameOver.playAgain;
+
+    const itemDescriptions: Record<ItemType, { name: string; desc: string }> = {
+      doubleShot: {
+        name: copy.items.doubleShotName,
+        desc: formatMessage(copy.items.doubleShotDescTemplate, {
+          count: GAME_CONFIG.items.doubleShot.projectileCount,
+        }),
+      },
+      powerAttack: {
+        name: copy.items.powerAttackName,
+        desc: formatMessage(copy.items.powerAttackDescTemplate, {
+          multiplier: GAME_CONFIG.items.powerAttack.damageMultiplier,
+        }),
+      },
+      heal: {
+        name: copy.items.healName,
+        desc: formatMessage(copy.items.healDescTemplate, {
+          amount: GAME_CONFIG.items.heal.amount,
+        }),
+      },
+    };
+
+    for (const playerId of ['p1', 'p2'] as const) {
+      for (const itemType of ITEM_ORDER) {
+        const refs = this.playerCards[playerId].itemButtons[itemType];
+        refs.nameEl.textContent = itemDescriptions[itemType].name;
+        refs.descEl.textContent = itemDescriptions[itemType].desc;
+      }
+    }
+  }
+
+  private updateHpBar(playerId: PlayerId, state: GameState, copy: TranslationSchema): void {
+    const player = state.players[playerId];
+    const refs = this.playerCards[playerId];
+    const ratio = player.maxHp > 0 ? player.hp / player.maxHp : 0;
     const pct = Math.max(0, Math.min(100, ratio * 100));
 
-    textEl.textContent = `${hpLabel} ${hp} / ${maxHp}`;
-    fillEl.style.width = `${pct}%`;
-    fillEl.classList.toggle('hud-hp-fill--mid', pct > 25 && pct <= 50);
-    fillEl.classList.toggle('hud-hp-fill--low', pct <= 25);
+    refs.hpTextEl.textContent = formatMessage(copy.hud.hpValueTemplate, {
+      label: copy.hud.hp,
+      hp: player.hp,
+      maxHp: player.maxHp,
+    });
+    refs.hpFillEl.style.width = `${pct}%`;
+    refs.hpFillEl.classList.toggle('hud-hp-fill--mid', pct > 25 && pct <= 50);
+    refs.hpFillEl.classList.toggle('hud-hp-fill--low', pct <= 25);
   }
 
-  private updateWindDisplay(windLevel: number): void {
-    const copy = useLanguage().target().hud;
+  private updateWindDisplay(windLevel: number, copy: TranslationSchema): void {
     const maxAbs = Math.max(
       Math.abs(GAME_CONFIG.physics.windMinLevel),
       Math.abs(GAME_CONFIG.physics.windMaxLevel),
@@ -222,38 +428,115 @@ export class GameHUD {
     const halfWidthPct = maxAbs > 0 ? (Math.abs(windLevel) / maxAbs) * 50 : 0;
 
     if (windLevel === 0) {
-      this.windReadoutEl.textContent = `• ${copy.windCalm} (0)`;
+      this.windReadoutEl.textContent = `• ${copy.hud.windCalm} (0)`;
       this.windBarEl.style.left = '50%';
       this.windBarEl.style.width = '0%';
       return;
     }
 
     if (windLevel < 0) {
-      this.windReadoutEl.textContent = `← ${copy.windLeft} ${Math.abs(windLevel)}`;
+      this.windReadoutEl.textContent = `← ${copy.hud.windLeft} ${Math.abs(windLevel)}`;
       this.windBarEl.style.left = `${50 - halfWidthPct}%`;
       this.windBarEl.style.width = `${halfWidthPct}%`;
       return;
     }
 
-    this.windReadoutEl.textContent = `${copy.windRight} ${windLevel} →`;
+    this.windReadoutEl.textContent = `${copy.hud.windRight} ${windLevel} →`;
     this.windBarEl.style.left = '50%';
     this.windBarEl.style.width = `${halfWidthPct}%`;
   }
 
-  private updateFooter(phase: GameState['phase'], powerPct: number, defeated: boolean): void {
-    const copy = useLanguage().target().hud;
-    this.resetButtonEl.hidden = !defeated;
+  private updateTurnAndItems(state: GameState, copy: TranslationSchema): void {
+    const isMatchActive = state.phase !== 'game_over';
 
-    if (defeated) {
-      this.hintPillEl.textContent = copy.targetDefeated;
+    for (const playerId of ['p1', 'p2'] as const) {
+      const card = this.playerCards[playerId];
+      const player = state.players[playerId];
+      const isActive = isMatchActive && state.activePlayerId === playerId;
+
+      card.cardEl.classList.toggle('hud-player-card--active', isActive);
+      card.turnTagEl.hidden = !isActive;
+
+      for (const itemType of ITEM_ORDER) {
+        const refs = card.itemButtons[itemType];
+        const count = player.inventory[itemType];
+        const isArmed = isActive && state.activeTurnBuff === itemType;
+        const usable = canUseItem(state, playerId, itemType);
+
+        refs.buttonEl.disabled = !usable;
+        refs.buttonEl.classList.toggle('hud-item-btn--active', isArmed);
+        refs.buttonEl.classList.toggle('hud-item-btn--spent', count <= 0);
+        refs.buttonEl.setAttribute('aria-pressed', String(isArmed));
+        refs.stockEl.textContent =
+          count > 0
+            ? formatMessage(copy.items.stockTemplate, { count })
+            : copy.items.used;
+      }
+    }
+  }
+
+  private updateFooter(state: GameState, powerPct: number, copy: TranslationSchema): void {
+    if (state.phase === 'game_over') {
+      this.hintPillEl.hidden = true;
       return;
     }
 
-    if (phase === 'charging') {
-      this.hintPillEl.textContent = `${copy.power}: ${powerPct}%`;
+    this.hintPillEl.hidden = false;
+
+    if (state.phase === 'charging') {
+      this.hintPillEl.textContent = formatMessage(copy.hud.powerReadoutTemplate, {
+        label: copy.hud.power,
+        pct: powerPct,
+      });
       return;
     }
 
-    this.hintPillEl.textContent = copy.controlsHint;
+    if (state.phase === 'flying') {
+      this.hintPillEl.textContent = copy.hud.flyingHint;
+      return;
+    }
+
+    const activePlayer = state.players[state.activePlayerId];
+    const playerName = copy.players[activePlayer.nameKey];
+    const weaponName = copy.weapons[activePlayer.weaponId];
+
+    if (state.activeTurnBuff) {
+      const buffName =
+        state.activeTurnBuff === 'doubleShot'
+          ? copy.items.doubleShotName
+          : copy.items.powerAttackName;
+      this.hintPillEl.textContent = formatMessage(copy.hud.buffActiveHintTemplate, {
+        player: playerName,
+        item: buffName,
+        weapon: weaponName,
+      });
+      return;
+    }
+
+    this.hintPillEl.textContent = formatMessage(copy.hud.turnHintTemplate, {
+      player: playerName,
+      weapon: weaponName,
+    });
+  }
+
+  private updateGameOverOverlay(state: GameState, copy: TranslationSchema): void {
+    const isGameOver = state.phase === 'game_over' && state.winnerId !== null;
+    this.gameOverOverlayEl.hidden = !isGameOver;
+
+    if (!isGameOver || !state.winnerId) {
+      return;
+    }
+
+    const winner = state.players[state.winnerId];
+    const winnerName = copy.players[winner.nameKey];
+
+    this.gameOverWinnerEl.textContent = formatMessage(copy.gameOver.winnerTemplate, {
+      player: winnerName,
+    });
+    this.gameOverSummaryEl.textContent = formatMessage(copy.gameOver.summaryTemplate, {
+      rounds: state.roundNumber,
+      hp: winner.hp,
+      maxHp: winner.maxHp,
+    });
   }
 }

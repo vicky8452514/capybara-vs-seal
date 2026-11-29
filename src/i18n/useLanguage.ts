@@ -1,4 +1,4 @@
-// DOM-free multi-language state manager exposing useLanguage().target().
+// DOM-free multi-language state manager exposing useLanguage().target() and template formatting.
 
 import { zhTW } from './zh-TW.ts';
 import type { TranslationSchema } from './zh-TW.ts';
@@ -41,6 +41,16 @@ const controller: LanguageController = {
     };
   },
 };
+
+/** Replaces `{key}` placeholders in a localized template string. */
+export function formatMessage(
+  template: string,
+  params: Record<string, string | number>,
+): string {
+  return template.replace(/\{(\w+)\}/g, (match, key: string) =>
+    key in params ? String(params[key]) : match,
+  );
+}
 
 export function useLanguage(): LanguageController {
   return controller;

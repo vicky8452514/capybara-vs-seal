@@ -5,8 +5,9 @@ import {
   advanceGame,
   createInitialGameState,
   releaseCharge,
-  resetTargetForMvp,
+  restartGame,
   startCharge,
+  useItem,
 } from './core/gameState.ts';
 import { GameCanvas } from './components/GameCanvas.ts';
 import { GameHUD } from './components/GameHUD.ts';
@@ -39,8 +40,15 @@ function bootstrap(): void {
   });
 
   const gameHud = new GameHUD({
-    onResetTarget: () => {
-      resetTargetForMvp(state);
+    onUseItem: (item) => {
+      useItem(state, item);
+    },
+    onRestart: () => {
+      restartGame(state);
+    },
+    onToggleLanguage: () => {
+      const lang = useLanguage();
+      lang.setLocale(lang.getLocale() === 'zh-TW' ? 'en' : 'zh-TW');
     },
   });
 
