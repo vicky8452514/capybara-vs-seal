@@ -63,6 +63,7 @@ export interface CharacterConfig {
   readonly maxHp: number;
   readonly hitbox: RectBounds;
   readonly muzzleOffset: Point2D;
+  readonly heldWeaponOffset: Point2D;
   readonly visual: CharacterVisualConfig;
   readonly sprite: CharacterSpriteConfig;
 }
@@ -162,17 +163,17 @@ export const GAME_CONFIG = {
     },
   },
   obstacle: {
-    // Hitbox covers the sandcastle's central keep and inner turrets, centered on x = 640.
+    // Hitbox covers the grand sandcastle fortress walls and central keep, centered on x = 640.
     hitbox: {
-      x: 584,
-      y: 475,
-      width: 112,
-      height: 165,
+      x: 575,
+      y: 425,
+      width: 130,
+      height: 215,
     } satisfies RectBounds,
     sprite: {
       url: ASSET_URLS.sandcastle,
-      drawSize: 176,
-      offsetY: 3,
+      drawSize: 270,
+      offsetY: 4,
     },
     sandColor: '#e9c27d',
     sandShadeColor: '#c99a52',
@@ -193,8 +194,9 @@ export const GAME_CONFIG = {
       weaponId: 'orange',
       facing: 1,
       maxHp: 100,
-      hitbox: { x: 140, y: 560, width: 80, height: 80 },
+      hitbox: { x: 170, y: 530, width: 80, height: 80 },
       muzzleOffset: { x: 76, y: 20 },
+      heldWeaponOffset: { x: 88, y: 72 },
       visual: {
         primaryColor: '#8d5b3c',
         secondaryColor: '#c89b6e',
@@ -206,7 +208,7 @@ export const GAME_CONFIG = {
         ...CHARACTER_SHEET,
         flipX: false,
         drawSize: 116,
-        offsetY: 3,
+        offsetY: 2,
       },
     } satisfies CharacterConfig,
     p2: {
@@ -215,8 +217,9 @@ export const GAME_CONFIG = {
       weaponId: 'fish',
       facing: -1,
       maxHp: 100,
-      hitbox: { x: 1060, y: 560, width: 80, height: 80 },
+      hitbox: { x: 1030, y: 530, width: 80, height: 80 },
       muzzleOffset: { x: 4, y: 20 },
+      heldWeaponOffset: { x: -38, y: 76 },
       visual: {
         primaryColor: '#e6edf3',
         secondaryColor: '#c5d1dc',
@@ -228,7 +231,7 @@ export const GAME_CONFIG = {
         ...CHARACTER_SHEET,
         flipX: false,
         drawSize: 148,
-        offsetY: 3,
+        offsetY: 2,
       },
     } satisfies CharacterConfig,
   },

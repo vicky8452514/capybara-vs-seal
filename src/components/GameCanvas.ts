@@ -296,22 +296,22 @@ export class GameCanvas {
     this.drawCloud(ctx, 1020, 165, 0.85);
 
     // Deep blue sea band behind the center/right coastal shore so the white seal pops cleanly.
-    const seaY = 485;
+    const seaY = 475;
     ctx.fillStyle = env.seaColor;
-    ctx.fillRect(340, seaY, width - 340, groundY - seaY);
+    ctx.fillRect(320, seaY, width - 320, groundY - seaY);
 
     // Sandy beach ground strip across the stage.
     ctx.fillStyle = env.groundBodyColor;
-    ctx.fillRect(0, groundY, width, height - groundY);
+    ctx.fillRect(0, groundY - 12, width, height - (groundY - 12));
     ctx.fillStyle = env.sandColor;
-    ctx.fillRect(0, groundY - 20, width, 34);
+    ctx.fillRect(0, groundY - 56, width, 54);
 
     // Left wooden boardwalk platform under P1.
     ctx.fillStyle = env.boardwalkColor;
-    ctx.fillRect(0, groundY - 26, 460, 32);
+    ctx.fillRect(0, groundY - 64, 430, 52);
     ctx.strokeStyle = '#6b4c2e';
     ctx.lineWidth = 2;
-    ctx.strokeRect(0, groundY - 26, 460, 32);
+    ctx.strokeRect(0, groundY - 64, 430, 52);
 
     ctx.strokeStyle = env.groundLineColor;
     ctx.lineWidth = 3;
@@ -336,14 +336,29 @@ export class GameCanvas {
   private drawGroundShadow(
     ctx: CanvasRenderingContext2D,
     centerX: number,
-    groundY: number,
+    contactY: number,
     radiusX: number,
     radiusY: number,
+    surface: 'wood' | 'sand',
   ): void {
     ctx.save();
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
+    ctx.translate(centerX, contactY);
+    ctx.scale(radiusX, radiusY);
+
+    const gradient = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    if (surface === 'wood') {
+      gradient.addColorStop(0, 'rgba(38, 24, 12, 0.44)');
+      gradient.addColorStop(0.55, 'rgba(38, 24, 12, 0.2)');
+      gradient.addColorStop(1, 'rgba(38, 24, 12, 0)');
+    } else {
+      gradient.addColorStop(0, 'rgba(122, 86, 38, 0.4)');
+      gradient.addColorStop(0.55, 'rgba(122, 86, 38, 0.16)');
+      gradient.addColorStop(1, 'rgba(122, 86, 38, 0)');
+    }
+
+    ctx.fillStyle = gradient;
     ctx.beginPath();
-    ctx.ellipse(centerX, groundY, radiusX, radiusY, 0, 0, Math.PI * 2);
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
@@ -354,7 +369,14 @@ export class GameCanvas {
     const centerX = x + width / 2;
     const bottomY = y + height;
 
-    this.drawGroundShadow(ctx, centerX, bottomY + 1, width * 0.62, 10);
+    this.drawGroundShadow(
+      ctx,
+      centerX,
+      bottomY + obsConfig.sprite.offsetY - 3,
+      obsConfig.sprite.drawSize * 0.49,
+      10,
+      'sand',
+    );
 
     const castleImg = this.getLoadedImage(obsConfig.sprite.url);
     if (castleImg) {
@@ -437,7 +459,11 @@ export class GameCanvas {
     const bottomY = player.hitbox.y + player.hitbox.height;
     const defeated = player.hp <= 0;
 
-    this.drawGroundShadow(ctx, centerX, bottomY + 1, player.hitbox.width * 0.56, 8);
+    if (player.id === 'p1') {
+      this.drawGroundShadow(ctx, centerX, bottomY - 3, 42, 6, 'wood');
+    } else {
+      this.drawGroundShadow(ctx, centerX, bottomY - 5, 58, 7, 'sand');
+    }
 
     const sheetImg = this.getLoadedImage(config.sprite.url);
     if (sheetImg) {
@@ -647,15 +673,24 @@ export class GameCanvas {
     isPowerArmed: boolean,
     isDoubleArmed: boolean,
   ): void {
+    const config = GAME_CONFIG.players[player.id];
+    const heldX = player.hitbox.x + config.heldWeaponOffset.x;
+    const heldY = player.hitbox.y + config.heldWeaponOffset.y;
+    const surface: 'wood' | 'sand' = player.id === 'p1' ? 'wood' : 'sand';
     const heldRadius = GAME_CONFIG.weapon.radius * 0.76;
     const defaultAngle = player.facing === 1 ? 0 : Math.PI;
+    const shadowOffsetY = player.weaponId === 'orange' ? 11 : 6;
+    const shadowRx = player.weaponId === 'orange' ? 12 : 16;
 
     if (isDoubleArmed) {
+      const secondX = heldX + player.facing * 18;
+      const secondY = heldY - (player.weaponId === 'orange' ? 3 : 8);
+      this.drawGroundShadow(ctx, secondX, secondY + shadowOffsetY, shadowRx * 0.88, 3.2, surface);
       this.drawWeapon(
         ctx,
         player.weaponId,
-        player.muzzle.x - player.facing * 14,
-        player.muzzle.y - 12,
+        secondX,
+        secondY,
         heldRadius * 0.86,
         defaultAngle,
         false,
@@ -664,11 +699,12 @@ export class GameCanvas {
       );
     }
 
+    this.drawGroundShadow(ctx, heldX, heldY + shadowOffsetY, shadowRx, 3.5, surface);
     this.drawWeapon(
       ctx,
       player.weaponId,
-      player.muzzle.x,
-      player.muzzle.y,
+      heldX,
+      heldY,
       heldRadius,
       defaultAngle,
       isPowerArmed,
