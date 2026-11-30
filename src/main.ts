@@ -1,7 +1,9 @@
 // Application entrypoint: initializes language, mounts stage/lobby components, and runs fixed-step simulation.
 
 import { GAME_CONFIG } from './config/gameConfig.ts';
+import type { PlayerId } from './config/gameConfig.ts';
 import {
+  AiTurnController,
   advanceGame,
   createInitialGameState,
   releaseCharge,
@@ -18,7 +20,7 @@ import {
 import type { NetworkTransport } from './core/network.ts';
 import { GameCanvas } from './components/GameCanvas.ts';
 import { GameHUD } from './components/GameHUD.ts';
-import type { GameHudSessionInfo } from './components/GameHUD.ts';
+import type { GameHudSessionInfo, GameSessionMode } from './components/GameHUD.ts';
 import { LobbyModal } from './components/LobbyModal.ts';
 import { useLanguage } from './i18n/useLanguage.ts';
 
@@ -47,8 +49,10 @@ function bootstrap(): void {
   useLanguage().subscribe(syncDocumentLanguage);
 
   const state = createInitialGameState();
+  const aiController = new AiTurnController();
 
-  let mode: 'local' | 'online' = 'local';
+  let mode: GameSessionMode = 'local';
+  let singleHumanPlayerId: PlayerId = 'p1';
   let transport: NetworkTransport | null = null;
   let onlineSync: OnlineMatchSync | null = null;
   let hasStartedAnyMatch = false;
@@ -59,12 +63,21 @@ function bootstrap(): void {
 
   let lobbyModal!: LobbyModal;
 
+  const getAiPlayerId = (): PlayerId => (singleHumanPlayerId === 'p1' ? 'p2' : 'p1');
+
   const canLocalControl = (): boolean => {
     if (lobbyModal.isVisible()) {
       return false;
     }
     if (mode === 'online') {
       return Boolean(onlineSync?.canLocalAct());
+    }
+    if (mode === 'single') {
+      return (
+        state.winnerId === null &&
+        state.activePlayerId === singleHumanPlayerId &&
+        (state.phase === 'idle' || state.phase === 'charging')
+      );
     }
     return state.phase !== 'game_over';
   };
@@ -75,11 +88,26 @@ function bootstrap(): void {
   };
 
   const getSessionInfo = (): GameHudSessionInfo => {
+    if (mode === 'single') {
+      return {
+        mode: 'single',
+        connectionState: 'local',
+        localPlayerId: singleHumanPlayerId,
+        aiPlayerId: getAiPlayerId(),
+        isRoomHost: false,
+        roomCode: null,
+        matchReady: true,
+        rematchRequested: false,
+      };
+    }
+
     if (mode !== 'online') {
       return {
         mode: 'local',
         connectionState: 'local',
         localPlayerId: null,
+        aiPlayerId: null,
+        isRoomHost: false,
         roomCode: null,
         matchReady: true,
         rematchRequested: false,
@@ -99,6 +127,8 @@ function bootstrap(): void {
       mode: 'online',
       connectionState,
       localPlayerId: onlineSync?.localPlayerId ?? null,
+      aiPlayerId: null,
+      isRoomHost: onlineSync?.role === 'host',
       roomCode: transport?.roomCode ?? null,
       matchReady: Boolean(onlineSync?.isReady()),
       rematchRequested,
@@ -122,6 +152,9 @@ function bootstrap(): void {
         onlineSync?.localReleaseCharge();
         return;
       }
+      if (mode === 'single' && state.activePlayerId !== singleHumanPlayerId) {
+        return;
+      }
       releaseCharge(state);
     },
   });
@@ -139,11 +172,25 @@ function bootstrap(): void {
     gameCanvas.resetInputState();
   };
 
-  const startLocalMode = (): void => {
-    const wasOnlineOrDisconnected = mode === 'online' || isDisconnected;
+  const startSingleMode = (humanPlayerId: PlayerId): void => {
     teardownOnlineSession();
+    mode = 'single';
+    singleHumanPlayerId = humanPlayerId;
+    aiController.reset();
+    restartGame(state);
+    hasStartedAnyMatch = true;
+    clearRoomQueryParam();
+    lobbyModal.setHostState('idle');
+    lobbyModal.setJoinState('idle');
+    lobbyModal.close();
+  };
+
+  const startLocalMode = (): void => {
+    const shouldReset = mode !== 'local' || isDisconnected;
+    teardownOnlineSession();
+    aiController.reset();
     mode = 'local';
-    if (wasOnlineOrDisconnected) {
+    if (shouldReset) {
       restartGame(state);
     }
     hasStartedAnyMatch = true;
@@ -153,8 +200,9 @@ function bootstrap(): void {
     lobbyModal.close();
   };
 
-  const createOnlineRoom = (): void => {
+  const createOnlineRoom = (hostPlayerId: PlayerId): void => {
     teardownOnlineSession();
+    aiController.reset();
     hasStartedAnyMatch = false;
     mode = 'online';
     clearRoomQueryParam();
@@ -181,7 +229,7 @@ function bootstrap(): void {
         rematchRequested = false;
         hasStartedAnyMatch = true;
         physicsAccumulatorSec = 0;
-        hostSync.initializeHostMatch();
+        hostSync.initializeHostMatch(undefined, hostPlayerId);
         lobbyModal.setHostState('idle');
         lobbyModal.close();
       },
@@ -212,13 +260,19 @@ function bootstrap(): void {
       },
     });
 
-    hostSync = new OnlineMatchSync(state, 'host', hostTransport, {
-      onMatchRestarted: () => {
-        rematchRequested = false;
-        physicsAccumulatorSec = 0;
-        gameCanvas.resetInputState();
+    hostSync = new OnlineMatchSync(
+      state,
+      'host',
+      hostTransport,
+      {
+        onMatchRestarted: () => {
+          rematchRequested = false;
+          physicsAccumulatorSec = 0;
+          gameCanvas.resetInputState();
+        },
       },
-    });
+      hostPlayerId,
+    );
 
     transport = hostTransport;
     onlineSync = hostSync;
@@ -226,6 +280,7 @@ function bootstrap(): void {
 
   const joinOnlineRoom = (rawRoomCode: string): void => {
     teardownOnlineSession();
+    aiController.reset();
     hasStartedAnyMatch = false;
     mode = 'online';
     lobbyModal.setCanResume(false);
@@ -298,6 +353,7 @@ function bootstrap(): void {
   };
 
   lobbyModal = new LobbyModal({
+    onSelectSingle: startSingleMode,
     onSelectLocal: startLocalMode,
     onCreateRoom: createOnlineRoom,
     onCancelHost: cancelPendingConnection,
@@ -315,6 +371,9 @@ function bootstrap(): void {
         onlineSync?.localUseItem(item);
         return;
       }
+      if (mode === 'single' && state.activePlayerId !== singleHumanPlayerId) {
+        return;
+      }
       useItem(state, item);
     },
     onRestart: () => {
@@ -326,6 +385,7 @@ function bootstrap(): void {
         }
         return;
       }
+      aiController.reset();
       restartGame(state);
     },
     onToggleLanguage: toggleLanguage,
@@ -347,10 +407,15 @@ function bootstrap(): void {
 
   const initialInviteCode = extractRoomCodeFromSearch(window.location.search);
   if (initialInviteCode) {
-    lobbyModal.open({ tab: 'join', prefillCode: initialInviteCode, canResume: false });
+    lobbyModal.open({
+      modeTab: 'online',
+      onlineTab: 'join',
+      prefillCode: initialInviteCode,
+      canResume: false,
+    });
     joinOnlineRoom(initialInviteCode);
   } else {
-    lobbyModal.open({ tab: 'host', canResume: false });
+    lobbyModal.open({ modeTab: 'single', canResume: false });
   }
 
   gameCanvas.render(state);
@@ -369,6 +434,9 @@ function bootstrap(): void {
       if (mode === 'online' && onlineSync) {
         onlineSync.step(fixedDt);
       } else if (!lobbyModal.isVisible()) {
+        if (mode === 'single') {
+          aiController.step(state, getAiPlayerId(), fixedDt);
+        }
         advanceGame(state, fixedDt);
       }
       physicsAccumulatorSec -= fixedDt;

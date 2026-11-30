@@ -1,22 +1,38 @@
-// Modal dialog for switching between Local 2P and free PeerJS online P2P rooms.
+// 3-mode modal dialog for Solo vs CPU (animal choice), Local 2P, and flexible Online P2P rooms.
 
 import './LobbyModal.css';
+import type { PlayerId } from '../config/gameConfig.ts';
 import { buildInviteUrl, normalizeRoomCode } from '../core/network.ts';
 import type { NetworkErrorCode } from '../core/network.ts';
 import { formatMessage, useLanguage } from '../i18n/useLanguage.ts';
+import type { TranslationSchema } from '../i18n/zh-TW.ts';
 
-export type LobbyTab = 'host' | 'join';
+export type LobbyModeTab = 'single' | 'local' | 'online';
+export type LobbyOnlineTab = 'host' | 'join';
 export type LobbyHostStatus = 'idle' | 'creating' | 'waiting';
 export type LobbyJoinStatus = 'idle' | 'connecting' | 'syncing';
 
 export interface LobbyModalHandlers {
+  readonly onSelectSingle: (playerId: PlayerId) => void;
   readonly onSelectLocal: () => void;
-  readonly onCreateRoom: () => void;
+  readonly onCreateRoom: (hostPlayerId: PlayerId) => void;
   readonly onCancelHost: () => void;
   readonly onJoinRoom: (roomCode: string) => void;
   readonly onCancelJoin: () => void;
   readonly onClose: () => void;
   readonly onToggleLanguage: () => void;
+}
+
+interface PickerRefs {
+  readonly gridEl: HTMLDivElement;
+  readonly p1CardEl: HTMLButtonElement;
+  readonly p1NameEl: HTMLSpanElement;
+  readonly p1BadgeEl: HTMLSpanElement;
+  readonly p1DescEl: HTMLSpanElement;
+  readonly p2CardEl: HTMLButtonElement;
+  readonly p2NameEl: HTMLSpanElement;
+  readonly p2BadgeEl: HTMLSpanElement;
+  readonly p2DescEl: HTMLSpanElement;
 }
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -56,26 +72,43 @@ export class LobbyModal {
   private readonly disconnectTitleEl: HTMLDivElement;
   private readonly disconnectDescEl: HTMLDivElement;
 
+  private readonly modeTabEls: Record<LobbyModeTab, HTMLButtonElement>;
+  private readonly singleSectionEl: HTMLDivElement;
+  private readonly localSectionEl: HTMLDivElement;
+  private readonly onlineSectionEl: HTMLDivElement;
+
+  // Solo vs CPU controls.
+  private readonly singleHintEl: HTMLParagraphElement;
+  private readonly singlePicker: PickerRefs;
+  private readonly singleStartBtnEl: HTMLButtonElement;
+  private readonly singleClearBtnEl: HTMLButtonElement;
+
+  // Local 2P controls.
   private readonly localTitleEl: HTMLDivElement;
   private readonly localDescEl: HTMLDivElement;
   private readonly localPlayBtnEl: HTMLButtonElement;
-  private readonly dividerEl: HTMLDivElement;
 
+  // Online P2P controls.
+  private readonly onlineNoteEl: HTMLDivElement;
   private readonly hostTabBtnEl: HTMLButtonElement;
   private readonly joinTabBtnEl: HTMLButtonElement;
   private readonly hostPanelEl: HTMLDivElement;
   private readonly joinPanelEl: HTMLDivElement;
 
   private readonly hostHintEl: HTMLParagraphElement;
+  private readonly hostPicker: PickerRefs;
   private readonly createRoomBtnEl: HTMLButtonElement;
+  private readonly hostClearBtnEl: HTMLButtonElement;
   private readonly hostStatusEl: HTMLDivElement;
   private readonly roomBoxEl: HTMLDivElement;
+  private readonly roomSideEl: HTMLDivElement;
   private readonly roomCodeLabelEl: HTMLDivElement;
   private readonly roomCodeValueEl: HTMLDivElement;
   private readonly copyCodeBtnEl: HTMLButtonElement;
   private readonly copyLinkBtnEl: HTMLButtonElement;
   private readonly cancelHostBtnEl: HTMLButtonElement;
 
+  private readonly joinHintEl: HTMLParagraphElement;
   private readonly joinInputLabelEl: HTMLLabelElement;
   private readonly codeInputEl: HTMLInputElement;
   private readonly joinRoomBtnEl: HTMLButtonElement;
@@ -83,7 +116,10 @@ export class LobbyModal {
   private readonly cancelJoinBtnEl: HTMLButtonElement;
   private readonly errorBoxEl: HTMLDivElement;
 
-  private activeTab: LobbyTab = 'host';
+  private modeTab: LobbyModeTab = 'single';
+  private onlineTab: LobbyOnlineTab = 'host';
+  private selectedSinglePlayer: PlayerId | null = null;
+  private selectedHostPlayer: PlayerId | null = null;
   private hostStatus: LobbyHostStatus = 'idle';
   private joinStatus: LobbyJoinStatus = 'idle';
   private hostedRoomCode = '';
@@ -153,17 +189,81 @@ export class LobbyModal {
     this.disconnectDescEl.className = 'lobby-disconnect-desc';
     this.disconnectBannerEl.append(this.disconnectTitleEl, this.disconnectDescEl);
 
-    // Local 2P card.
-    const localCard = document.createElement('div');
-    localCard.className = 'lobby-local-card';
-    const localText = document.createElement('div');
-    localText.className = 'lobby-local-text';
+    // Top 3-mode selector bar.
+    const modeTabsBar = document.createElement('div');
+    modeTabsBar.className = 'lobby-mode-tabs';
+
+    const makeModeTab = (tab: LobbyModeTab, testId: string): HTMLButtonElement => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'lobby-mode-tab';
+      btn.dataset.testid = testId;
+      btn.addEventListener('click', () => {
+        this.setModeTab(tab);
+      });
+      return btn;
+    };
+
+    this.modeTabEls = {
+      single: makeModeTab('single', 'lobby-mode-single'),
+      local: makeModeTab('local', 'lobby-mode-local'),
+      online: makeModeTab('online', 'lobby-mode-online'),
+    };
+    modeTabsBar.append(this.modeTabEls.single, this.modeTabEls.local, this.modeTabEls.online);
+
+    // Section 1: Solo vs CPU.
+    this.singleSectionEl = document.createElement('div');
+    this.singleSectionEl.className = 'lobby-section';
+
+    this.singleHintEl = document.createElement('p');
+    this.singleHintEl.className = 'lobby-hint';
+
+    this.singlePicker = this.createAnimalPicker('lobby-single-pick', (picked) => {
+      this.selectedSinglePlayer = this.selectedSinglePlayer === picked ? null : picked;
+      this.refreshUI();
+    });
+
+    const singleActionRow = document.createElement('div');
+    singleActionRow.className = 'lobby-action-row';
+
+    this.singleStartBtnEl = document.createElement('button');
+    this.singleStartBtnEl.type = 'button';
+    this.singleStartBtnEl.className = 'lobby-primary-btn';
+    this.singleStartBtnEl.dataset.testid = 'lobby-single-start-btn';
+    this.singleStartBtnEl.addEventListener('click', () => {
+      if (!this.selectedSinglePlayer) {
+        return;
+      }
+      this.singleStartBtnEl.blur();
+      handlers.onSelectSingle(this.selectedSinglePlayer);
+    });
+
+    this.singleClearBtnEl = document.createElement('button');
+    this.singleClearBtnEl.type = 'button';
+    this.singleClearBtnEl.className = 'lobby-secondary-btn';
+    this.singleClearBtnEl.dataset.testid = 'lobby-single-clear-btn';
+    this.singleClearBtnEl.addEventListener('click', () => {
+      this.selectedSinglePlayer = null;
+      this.refreshUI();
+    });
+
+    singleActionRow.append(this.singleStartBtnEl, this.singleClearBtnEl);
+    this.singleSectionEl.append(this.singleHintEl, this.singlePicker.gridEl, singleActionRow);
+
+    // Section 2: Local 2P.
+    this.localSectionEl = document.createElement('div');
+    this.localSectionEl.className = 'lobby-section';
+
+    const localSummary = document.createElement('div');
+    localSummary.className = 'lobby-local-summary';
     this.localTitleEl = document.createElement('div');
     this.localTitleEl.className = 'lobby-local-title';
-    this.localDescEl = document.createElement('div');
-    this.localDescEl.className = 'lobby-local-desc';
-    localText.append(this.localTitleEl, this.localDescEl);
+    this.localDescEl = document.createElement('p');
+    this.localDescEl.className = 'lobby-hint';
+    localSummary.append(this.localTitleEl, this.localDescEl);
 
+    const localActionRow = document.createElement('div');
+    localActionRow.className = 'lobby-action-row';
     this.localPlayBtnEl = document.createElement('button');
     this.localPlayBtnEl.type = 'button';
     this.localPlayBtnEl.className = 'lobby-primary-btn';
@@ -172,24 +272,26 @@ export class LobbyModal {
       this.localPlayBtnEl.blur();
       handlers.onSelectLocal();
     });
-    localCard.append(localText, this.localPlayBtnEl);
+    localActionRow.appendChild(this.localPlayBtnEl);
+    this.localSectionEl.append(localSummary, localActionRow);
 
-    this.dividerEl = document.createElement('div');
-    this.dividerEl.className = 'lobby-divider';
+    // Section 3: Online P2P.
+    this.onlineSectionEl = document.createElement('div');
+    this.onlineSectionEl.className = 'lobby-section';
 
-    // Online P2P section.
-    const onlineBox = document.createElement('div');
-    onlineBox.className = 'lobby-online-box';
+    this.onlineNoteEl = document.createElement('div');
+    this.onlineNoteEl.className = 'lobby-note-pill';
+    this.onlineNoteEl.dataset.testid = 'lobby-online-note';
 
-    const tabs = document.createElement('div');
-    tabs.className = 'lobby-tabs';
+    const onlineTabs = document.createElement('div');
+    onlineTabs.className = 'lobby-tabs';
 
     this.hostTabBtnEl = document.createElement('button');
     this.hostTabBtnEl.type = 'button';
     this.hostTabBtnEl.className = 'lobby-tab-btn';
     this.hostTabBtnEl.dataset.testid = 'lobby-host-tab';
     this.hostTabBtnEl.addEventListener('click', () => {
-      this.setTab('host');
+      this.setOnlineTab('host');
     });
 
     this.joinTabBtnEl = document.createElement('button');
@@ -197,35 +299,58 @@ export class LobbyModal {
     this.joinTabBtnEl.className = 'lobby-tab-btn';
     this.joinTabBtnEl.dataset.testid = 'lobby-join-tab';
     this.joinTabBtnEl.addEventListener('click', () => {
-      this.setTab('join');
+      this.setOnlineTab('join');
     });
 
-    tabs.append(this.hostTabBtnEl, this.joinTabBtnEl);
+    onlineTabs.append(this.hostTabBtnEl, this.joinTabBtnEl);
 
-    // Host panel.
+    // Host panel (choose either Capybara P1 or Harp Seal P2, or deselect).
     this.hostPanelEl = document.createElement('div');
     this.hostPanelEl.className = 'lobby-panel';
 
     this.hostHintEl = document.createElement('p');
     this.hostHintEl.className = 'lobby-hint';
 
-    const hostActionCenter = document.createElement('div');
-    hostActionCenter.className = 'lobby-action-row';
+    this.hostPicker = this.createAnimalPicker('lobby-host-pick', (picked) => {
+      this.selectedHostPlayer = this.selectedHostPlayer === picked ? null : picked;
+      this.refreshUI();
+    });
+
+    const hostActionRow = document.createElement('div');
+    hostActionRow.className = 'lobby-action-row';
+
     this.createRoomBtnEl = document.createElement('button');
     this.createRoomBtnEl.type = 'button';
     this.createRoomBtnEl.className = 'lobby-primary-btn lobby-primary-btn--sky';
     this.createRoomBtnEl.dataset.testid = 'lobby-create-btn';
     this.createRoomBtnEl.addEventListener('click', () => {
+      if (!this.selectedHostPlayer) {
+        return;
+      }
       this.createRoomBtnEl.blur();
       this.errorCode = null;
       this.isDisconnectedNotice = false;
-      handlers.onCreateRoom();
+      handlers.onCreateRoom(this.selectedHostPlayer);
     });
-    hostActionCenter.appendChild(this.createRoomBtnEl);
+
+    this.hostClearBtnEl = document.createElement('button');
+    this.hostClearBtnEl.type = 'button';
+    this.hostClearBtnEl.className = 'lobby-secondary-btn';
+    this.hostClearBtnEl.dataset.testid = 'lobby-host-clear-btn';
+    this.hostClearBtnEl.addEventListener('click', () => {
+      this.selectedHostPlayer = null;
+      this.refreshUI();
+    });
+
+    hostActionRow.append(this.createRoomBtnEl, this.hostClearBtnEl);
 
     this.roomBoxEl = document.createElement('div');
     this.roomBoxEl.className = 'lobby-room-box';
     this.roomBoxEl.hidden = true;
+
+    this.roomSideEl = document.createElement('div');
+    this.roomSideEl.className = 'lobby-room-side';
+    this.roomSideEl.dataset.testid = 'lobby-host-side';
 
     this.roomCodeLabelEl = document.createElement('div');
     this.roomCodeLabelEl.className = 'lobby-room-label';
@@ -267,17 +392,13 @@ export class LobbyModal {
       });
     });
 
-    this.cancelHostBtnEl = document.createElement('button');
-    this.cancelHostBtnEl.type = 'button';
-    this.cancelHostBtnEl.className = 'lobby-secondary-btn';
-    this.cancelHostBtnEl.dataset.testid = 'lobby-cancel-host-btn';
-    this.cancelHostBtnEl.addEventListener('click', () => {
-      this.cancelHostBtnEl.blur();
-      handlers.onCancelHost();
-    });
-
     copyRow.append(this.copyCodeBtnEl, this.copyLinkBtnEl);
-    this.roomBoxEl.append(this.roomCodeLabelEl, this.roomCodeValueEl, copyRow);
+    this.roomBoxEl.append(
+      this.roomSideEl,
+      this.roomCodeLabelEl,
+      this.roomCodeValueEl,
+      copyRow,
+    );
 
     this.hostStatusEl = document.createElement('div');
     this.hostStatusEl.className = 'lobby-status-line';
@@ -300,7 +421,8 @@ export class LobbyModal {
 
     this.hostPanelEl.append(
       this.hostHintEl,
-      hostActionCenter,
+      this.hostPicker.gridEl,
+      hostActionRow,
       this.roomBoxEl,
       this.hostStatusEl,
       hostCancelRow,
@@ -310,6 +432,9 @@ export class LobbyModal {
     this.joinPanelEl = document.createElement('div');
     this.joinPanelEl.className = 'lobby-panel';
     this.joinPanelEl.hidden = true;
+
+    this.joinHintEl = document.createElement('p');
+    this.joinHintEl.className = 'lobby-hint';
 
     const joinForm = document.createElement('form');
     joinForm.className = 'lobby-join-form';
@@ -365,9 +490,14 @@ export class LobbyModal {
     this.joinStatusEl.dataset.testid = 'lobby-join-status';
     this.joinStatusEl.hidden = true;
 
-    this.joinPanelEl.append(joinForm, this.joinStatusEl);
+    this.joinPanelEl.append(this.joinHintEl, joinForm, this.joinStatusEl);
 
-    onlineBox.append(tabs, this.hostPanelEl, this.joinPanelEl);
+    this.onlineSectionEl.append(
+      this.onlineNoteEl,
+      onlineTabs,
+      this.hostPanelEl,
+      this.joinPanelEl,
+    );
 
     this.errorBoxEl = document.createElement('div');
     this.errorBoxEl.className = 'lobby-error-box';
@@ -377,9 +507,10 @@ export class LobbyModal {
     card.append(
       header,
       this.disconnectBannerEl,
-      localCard,
-      this.dividerEl,
-      onlineBox,
+      modeTabsBar,
+      this.singleSectionEl,
+      this.localSectionEl,
+      this.onlineSectionEl,
       this.errorBoxEl,
     );
     this.element.appendChild(card);
@@ -390,18 +521,104 @@ export class LobbyModal {
     this.refreshUI();
   }
 
+  private createAnimalPicker(
+    testIdPrefix: string,
+    onPick: (playerId: PlayerId) => void,
+  ): PickerRefs {
+    const gridEl = document.createElement('div');
+    gridEl.className = 'lobby-picker-grid';
+
+    const makeCard = (
+      playerId: PlayerId,
+    ): {
+      cardEl: HTMLButtonElement;
+      nameEl: HTMLSpanElement;
+      badgeEl: HTMLSpanElement;
+      descEl: HTMLSpanElement;
+    } => {
+      const cardEl = document.createElement('button');
+      cardEl.type = 'button';
+      cardEl.className = `lobby-picker-card lobby-picker-card--${playerId}`;
+      cardEl.dataset.testid = `${testIdPrefix}-${playerId}`;
+      cardEl.addEventListener('click', () => {
+        cardEl.blur();
+        onPick(playerId);
+      });
+
+      const topEl = document.createElement('div');
+      topEl.className = 'lobby-picker-top';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'lobby-picker-name';
+
+      const badgeEl = document.createElement('span');
+      badgeEl.className = 'lobby-picker-badge';
+
+      topEl.append(nameEl, badgeEl);
+
+      const descEl = document.createElement('span');
+      descEl.className = 'lobby-picker-desc';
+
+      cardEl.append(topEl, descEl);
+      return { cardEl, nameEl, badgeEl, descEl };
+    };
+
+    const p1 = makeCard('p1');
+    const p2 = makeCard('p2');
+    gridEl.append(p1.cardEl, p2.cardEl);
+
+    return {
+      gridEl,
+      p1CardEl: p1.cardEl,
+      p1NameEl: p1.nameEl,
+      p1BadgeEl: p1.badgeEl,
+      p1DescEl: p1.descEl,
+      p2CardEl: p2.cardEl,
+      p2NameEl: p2.nameEl,
+      p2BadgeEl: p2.badgeEl,
+      p2DescEl: p2.descEl,
+    };
+  }
+
+  private updatePickerUI(
+    picker: PickerRefs,
+    selected: PlayerId | null,
+    copy: TranslationSchema,
+    disabled = false,
+  ): void {
+    picker.p1NameEl.textContent = copy.players.capybara;
+    picker.p1DescEl.textContent = copy.lobby.pickCapybaraDesc;
+    picker.p1BadgeEl.textContent =
+      selected === 'p1' ? copy.lobby.pickSelectedTag : copy.hud.p1Badge;
+    picker.p1CardEl.classList.toggle('lobby-picker-card--selected', selected === 'p1');
+    picker.p1CardEl.setAttribute('aria-pressed', String(selected === 'p1'));
+    picker.p1CardEl.disabled = disabled;
+
+    picker.p2NameEl.textContent = copy.players.seal;
+    picker.p2DescEl.textContent = copy.lobby.pickSealDesc;
+    picker.p2BadgeEl.textContent =
+      selected === 'p2' ? copy.lobby.pickSelectedTag : copy.hud.p2Badge;
+    picker.p2CardEl.classList.toggle('lobby-picker-card--selected', selected === 'p2');
+    picker.p2CardEl.setAttribute('aria-pressed', String(selected === 'p2'));
+    picker.p2CardEl.disabled = disabled;
+  }
+
   public isVisible(): boolean {
     return !this.element.hidden;
   }
 
   public open(options?: {
-    readonly tab?: LobbyTab;
+    readonly modeTab?: LobbyModeTab;
+    readonly onlineTab?: LobbyOnlineTab;
     readonly prefillCode?: string;
     readonly canResume?: boolean;
     readonly disconnected?: boolean;
   }): void {
-    if (options?.tab) {
-      this.activeTab = options.tab;
+    if (options?.modeTab) {
+      this.modeTab = options.modeTab;
+    }
+    if (options?.onlineTab) {
+      this.onlineTab = options.onlineTab;
     }
     if (options?.prefillCode) {
       this.codeInputEl.value = normalizeRoomCode(options.prefillCode);
@@ -428,8 +645,15 @@ export class LobbyModal {
     this.refreshUI();
   }
 
-  public setTab(tab: LobbyTab): void {
-    this.activeTab = tab;
+  public setModeTab(tab: LobbyModeTab): void {
+    this.modeTab = tab;
+    this.errorCode = null;
+    this.refreshUI();
+  }
+
+  public setOnlineTab(tab: LobbyOnlineTab): void {
+    this.modeTab = 'online';
+    this.onlineTab = tab;
     this.errorCode = null;
     this.refreshUI();
   }
@@ -438,7 +662,8 @@ export class LobbyModal {
     this.hostStatus = status;
     this.hostedRoomCode = roomCode;
     if (status !== 'idle') {
-      this.activeTab = 'host';
+      this.modeTab = 'online';
+      this.onlineTab = 'host';
     }
     this.refreshUI();
   }
@@ -447,7 +672,8 @@ export class LobbyModal {
     this.joinStatus = status;
     this.joiningRoomCode = normalizeRoomCode(roomCode);
     if (status !== 'idle') {
-      this.activeTab = 'join';
+      this.modeTab = 'online';
+      this.onlineTab = 'join';
     }
     this.refreshUI();
   }
@@ -462,7 +688,7 @@ export class LobbyModal {
     this.joinStatus = 'idle';
     this.hostedRoomCode = '';
     this.joiningRoomCode = '';
-    this.open({ canResume, disconnected: true });
+    this.open({ modeTab: 'online', canResume, disconnected: true });
   }
 
   private markCopied(target: 'code' | 'link'): void {
@@ -492,23 +718,62 @@ export class LobbyModal {
     this.disconnectTitleEl.textContent = copy.lobby.disconnectedTitle;
     this.disconnectDescEl.textContent = copy.lobby.disconnectedDesc;
 
+    this.modeTabEls.single.textContent = copy.lobby.singleModeTab;
+    this.modeTabEls.local.textContent = copy.lobby.localModeTab;
+    this.modeTabEls.online.textContent = copy.lobby.onlineModeTab;
+    for (const tab of ['single', 'local', 'online'] as const) {
+      this.modeTabEls[tab].classList.toggle('lobby-mode-tab--active', this.modeTab === tab);
+    }
+
+    this.singleSectionEl.hidden = this.modeTab !== 'single';
+    this.localSectionEl.hidden = this.modeTab !== 'local';
+    this.onlineSectionEl.hidden = this.modeTab !== 'online';
+
+    // Solo vs CPU UI.
+    this.singleHintEl.textContent = copy.lobby.singlePickHint;
+    this.updatePickerUI(this.singlePicker, this.selectedSinglePlayer, copy);
+    this.singleStartBtnEl.disabled = this.selectedSinglePlayer === null;
+    this.singleStartBtnEl.textContent = this.selectedSinglePlayer
+      ? copy.lobby.singleStartButton
+      : copy.lobby.pickRequiredButton;
+    this.singleClearBtnEl.textContent = copy.lobby.clearPickButton;
+    this.singleClearBtnEl.hidden = this.selectedSinglePlayer === null;
+
+    // Local 2P UI.
     this.localTitleEl.textContent = copy.lobby.localCardTitle;
     this.localDescEl.textContent = copy.lobby.localCardDesc;
     this.localPlayBtnEl.textContent = copy.lobby.localPlayButton;
-    this.dividerEl.textContent = copy.lobby.onlineDivider;
 
+    // Online P2P UI.
+    this.onlineNoteEl.textContent = copy.lobby.onlineCapacityNote;
     this.hostTabBtnEl.textContent = copy.lobby.hostTab;
     this.joinTabBtnEl.textContent = copy.lobby.joinTab;
-    this.hostTabBtnEl.classList.toggle('lobby-tab-btn--active', this.activeTab === 'host');
-    this.joinTabBtnEl.classList.toggle('lobby-tab-btn--active', this.activeTab === 'join');
-    this.hostPanelEl.hidden = this.activeTab !== 'host';
-    this.joinPanelEl.hidden = this.activeTab !== 'join';
+    this.hostTabBtnEl.classList.toggle('lobby-tab-btn--active', this.onlineTab === 'host');
+    this.joinTabBtnEl.classList.toggle('lobby-tab-btn--active', this.onlineTab === 'join');
+    this.hostPanelEl.hidden = this.onlineTab !== 'host';
+    this.joinPanelEl.hidden = this.onlineTab !== 'join';
 
     // Host panel state.
-    this.hostHintEl.textContent = copy.lobby.hostHint;
-    this.createRoomBtnEl.textContent = copy.lobby.createRoomButton;
-    this.createRoomBtnEl.hidden = this.hostStatus !== 'idle';
+    const isHostIdle = this.hostStatus === 'idle';
+    this.hostHintEl.textContent = copy.lobby.hostPickHint;
+    this.hostHintEl.hidden = !isHostIdle;
+    this.hostPicker.gridEl.hidden = !isHostIdle;
+    this.updatePickerUI(this.hostPicker, this.selectedHostPlayer, copy, !isHostIdle);
+
+    this.createRoomBtnEl.hidden = !isHostIdle;
+    this.createRoomBtnEl.disabled = this.selectedHostPlayer === null;
+    this.createRoomBtnEl.textContent = this.selectedHostPlayer
+      ? copy.lobby.createRoomButton
+      : copy.lobby.pickRequiredButton;
+    this.hostClearBtnEl.textContent = copy.lobby.clearPickButton;
+    this.hostClearBtnEl.hidden = !isHostIdle || this.selectedHostPlayer === null;
+
     this.roomBoxEl.hidden = this.hostStatus !== 'waiting';
+    const hostPlayerId = this.selectedHostPlayer ?? 'p1';
+    this.roomSideEl.textContent = formatMessage(copy.lobby.hostSideSummaryTemplate, {
+      badge: hostPlayerId === 'p1' ? copy.hud.p1Badge : copy.hud.p2Badge,
+      player: hostPlayerId === 'p1' ? copy.players.capybara : copy.players.seal,
+    });
     this.roomCodeLabelEl.textContent = copy.lobby.roomCodeLabel;
     this.roomCodeValueEl.textContent = this.hostedRoomCode;
     this.copyCodeBtnEl.textContent =
@@ -516,7 +781,7 @@ export class LobbyModal {
     this.copyLinkBtnEl.textContent =
       this.copiedTarget === 'link' ? copy.lobby.copiedFeedback : copy.lobby.copyLinkButton;
     this.cancelHostBtnEl.textContent = copy.lobby.cancelWaitingButton;
-    this.cancelHostBtnEl.hidden = this.hostStatus === 'idle';
+    this.cancelHostBtnEl.hidden = isHostIdle;
 
     if (this.hostStatus === 'creating') {
       this.hostStatusEl.hidden = false;
@@ -529,6 +794,7 @@ export class LobbyModal {
     }
 
     // Join panel state.
+    this.joinHintEl.textContent = copy.lobby.joinHint;
     this.joinInputLabelEl.textContent = copy.lobby.joinInputLabel;
     this.codeInputEl.placeholder = copy.lobby.joinInputPlaceholder;
     this.joinRoomBtnEl.textContent = copy.lobby.joinRoomButton;

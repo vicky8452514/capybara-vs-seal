@@ -1074,7 +1074,7 @@ export class GameCanvas {
     const badgeWidth = textWidth + 44;
     const badgeHeight = 44;
     const badgeX = (GAME_CONFIG.canvas.width - badgeWidth) / 2;
-    const badgeY = 176;
+    const badgeY = 246;
 
     ctx.fillStyle = badgeBg;
     this.fillRoundedRect(ctx, badgeX, badgeY, badgeWidth, badgeHeight, 22);

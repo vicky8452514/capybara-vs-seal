@@ -535,3 +535,226 @@ export function restartGame(state: GameState, rng: () => number = Math.random): 
     rng,
   );
 }
+
+export interface AiShotPlan {
+  readonly itemToUse: ItemType | null;
+  readonly targetPower: number;
+}
+
+/**
+ * Evaluates candidate launch powers against exact wind and obstacle geometry
+ * to target a configured AI hit rate (30% accurate hits, 70% realistic near-misses).
+ */
+export function computeAiShotPlan(
+  state: GameState,
+  aiPlayerId: PlayerId,
+  rng: () => number = Math.random,
+): AiShotPlan {
+  const aiPlayer = state.players[aiPlayerId];
+  const opponentId: PlayerId = aiPlayerId === 'p1' ? 'p2' : 'p1';
+  const opponent = state.players[opponentId];
+
+  if (
+    aiPlayer.inventory.heal > 0 &&
+    aiPlayer.hp <= aiPlayer.maxHp * GAME_CONFIG.ai.healThresholdRatio
+  ) {
+    return { itemToUse: 'heal', targetPower: 0 };
+  }
+
+  const {
+    gravity,
+    fixedLaunchAngleDeg,
+    minLaunchSpeed,
+    maxLaunchSpeed,
+    windForcePerLevel,
+    subStepSec,
+    fixedStepSec,
+  } = GAME_CONFIG.physics;
+  const {
+    accuracyRate,
+    powerSearchSteps,
+    maxSimSteps,
+    nearMissMinPx,
+    nearMissMaxPx,
+    missFallbackOffset,
+    minPower,
+    maxPower,
+    powerAttackChance,
+    doubleShotChance,
+  } = GAME_CONFIG.ai;
+
+  const windAccel = windLevelToAcceleration(state.windLevel, windForcePerLevel);
+  const targetCenterX = opponent.hitbox.x + opponent.hitbox.width / 2;
+  const world = {
+    width: GAME_CONFIG.canvas.width,
+    groundY: GAME_CONFIG.canvas.groundY,
+    obstacle: state.obstacle,
+    target: opponent.hitbox,
+  };
+
+  let bestPower = (minPower + maxPower) / 2;
+  let bestScore = -Infinity;
+  const hitPowers: number[] = [];
+  const nearMissPowers: number[] = [];
+  const fallbackMissPowers: number[] = [];
+
+  for (let stepIdx = 0; stepIdx <= powerSearchSteps; stepIdx += 1) {
+    const candidatePower = minPower + ((maxPower - minPower) * stepIdx) / powerSearchSteps;
+    const velocity = calculateLaunchVelocity(
+      candidatePower,
+      fixedLaunchAngleDeg,
+      aiPlayer.facing,
+      minLaunchSpeed,
+      maxLaunchSpeed,
+    );
+    let projectile: ProjectilePhysicsState = {
+      x: aiPlayer.muzzle.x,
+      y: aiPlayer.muzzle.y,
+      vx: velocity.vx,
+      vy: velocity.vy,
+      radius: GAME_CONFIG.weapon.radius,
+    };
+
+    let score = -20_000;
+    for (let simStep = 0; simStep < maxSimSteps; simStep += 1) {
+      const result = evaluateShotStep(
+        projectile,
+        windAccel,
+        gravity,
+        fixedStepSec,
+        world,
+        subStepSec,
+      );
+      projectile = result.projectile;
+      if (result.outcome === 'flying') {
+        continue;
+      }
+
+      const missDistance = result.impactPoint
+        ? Math.abs(result.impactPoint.x - targetCenterX)
+        : GAME_CONFIG.canvas.width;
+
+      if (result.outcome === 'hit_target') {
+        hitPowers.push(candidatePower);
+        score = 1_000_000 - missDistance;
+      } else if (result.outcome === 'hit_ground') {
+        score = -missDistance;
+        fallbackMissPowers.push(candidatePower);
+        if (missDistance >= nearMissMinPx && missDistance <= nearMissMaxPx) {
+          nearMissPowers.push(candidatePower);
+        }
+      } else if (result.outcome === 'hit_obstacle') {
+        score = -10_000 - missDistance;
+        fallbackMissPowers.push(candidatePower);
+        if (missDistance >= nearMissMinPx && missDistance <= nearMissMaxPx) {
+          nearMissPowers.push(candidatePower);
+        }
+      } else {
+        score = -20_000;
+      }
+      break;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestPower = candidatePower;
+    }
+  }
+
+  const pickFrom = (pool: readonly number[]): number => {
+    const sample = clamp(rng(), 0, 0.999999999);
+    return pool[Math.floor(sample * pool.length)];
+  };
+
+  const shouldHit = hitPowers.length > 0 && rng() < accuracyRate;
+  let targetPower: number;
+  if (shouldHit) {
+    targetPower = pickFrom(hitPowers);
+  } else if (nearMissPowers.length > 0) {
+    targetPower = pickFrom(nearMissPowers);
+  } else if (fallbackMissPowers.length > 0) {
+    targetPower = pickFrom(fallbackMissPowers);
+  } else {
+    const dir = rng() < 0.5 ? -1 : 1;
+    targetPower = clamp(bestPower + dir * missFallbackOffset, minPower, maxPower);
+  }
+
+  let itemToUse: ItemType | null = null;
+  if (hitPowers.length > 0) {
+    const powerDamage = Math.round(
+      GAME_CONFIG.weapon.baseDamage * GAME_CONFIG.items.powerAttack.damageMultiplier,
+    );
+    if (
+      aiPlayer.inventory.powerAttack > 0 &&
+      (opponent.hp <= powerDamage || rng() < powerAttackChance)
+    ) {
+      itemToUse = 'powerAttack';
+    } else if (aiPlayer.inventory.doubleShot > 0 && rng() < doubleShotChance) {
+      itemToUse = 'doubleShot';
+    }
+  }
+
+  return { itemToUse, targetPower };
+}
+
+/** Stateful helper driving the computer opponent through think -> item -> charge -> throw. */
+export class AiTurnController {
+  private thinkRemainingSec = 0;
+  private plannedShot: AiShotPlan | null = null;
+
+  public reset(): void {
+    this.thinkRemainingSec = 0;
+    this.plannedShot = null;
+  }
+
+  public step(
+    state: GameState,
+    aiPlayerId: PlayerId,
+    dt: number,
+    rng: () => number = Math.random,
+  ): void {
+    if (dt <= 0 || state.winnerId !== null || state.activePlayerId !== aiPlayerId) {
+      this.reset();
+      return;
+    }
+
+    if (state.phase === 'flying') {
+      return;
+    }
+
+    if (state.phase === 'idle') {
+      if (!this.plannedShot) {
+        this.plannedShot = computeAiShotPlan(state, aiPlayerId, rng);
+        this.thinkRemainingSec = GAME_CONFIG.ai.thinkDelaySec;
+      }
+
+      this.thinkRemainingSec -= dt;
+      if (this.thinkRemainingSec > 0) {
+        return;
+      }
+
+      if (this.plannedShot.itemToUse === 'heal') {
+        useItem(state, 'heal', rng);
+        this.reset();
+        return;
+      }
+
+      if (this.plannedShot.itemToUse !== null) {
+        useItem(state, this.plannedShot.itemToUse, rng);
+      }
+      startCharge(state);
+      return;
+    }
+
+    if (state.phase === 'charging') {
+      if (!this.plannedShot) {
+        this.plannedShot = computeAiShotPlan(state, aiPlayerId, rng);
+      }
+      if (state.chargePower >= this.plannedShot.targetPower) {
+        state.chargePower = this.plannedShot.targetPower;
+        releaseCharge(state);
+        this.reset();
+      }
+    }
+  }
+}

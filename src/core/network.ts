@@ -30,6 +30,7 @@ export type NetworkMessage =
   | {
       readonly type: 'match_init';
       readonly windSeed: number;
+      readonly hostPlayerId: PlayerId;
     }
   | {
       readonly type: 'charge_start';
@@ -52,6 +53,7 @@ export type NetworkMessage =
   | {
       readonly type: 'restart_match';
       readonly windSeed: number;
+      readonly hostPlayerId: PlayerId;
     }
   | {
       readonly type: 'rematch_request';
@@ -197,13 +199,21 @@ export function parseNetworkMessage(raw: unknown): NetworkMessage | null {
   const record = payload as Record<string, unknown>;
   switch (record.type) {
     case 'match_init':
-      return isUint32(record.windSeed)
-        ? { type: 'match_init', windSeed: record.windSeed }
+      return isUint32(record.windSeed) && isPlayerId(record.hostPlayerId)
+        ? {
+            type: 'match_init',
+            windSeed: record.windSeed,
+            hostPlayerId: record.hostPlayerId,
+          }
         : null;
 
     case 'restart_match':
-      return isUint32(record.windSeed)
-        ? { type: 'restart_match', windSeed: record.windSeed }
+      return isUint32(record.windSeed) && isPlayerId(record.hostPlayerId)
+        ? {
+            type: 'restart_match',
+            windSeed: record.windSeed,
+            hostPlayerId: record.hostPlayerId,
+          }
         : null;
 
     case 'charge_start':
@@ -812,8 +822,9 @@ export interface OnlineSyncCallbacks {
  */
 export class OnlineMatchSync {
   public readonly role: NetworkRole;
-  public readonly localPlayerId: PlayerId;
-  public readonly remotePlayerId: PlayerId;
+  public hostPlayerId: PlayerId;
+  public localPlayerId: PlayerId;
+  public remotePlayerId: PlayerId;
 
   private readonly state: GameState;
   private readonly transport: NetworkTransport;
@@ -827,14 +838,23 @@ export class OnlineMatchSync {
     role: NetworkRole,
     transport: NetworkTransport,
     callbacks: OnlineSyncCallbacks = {},
+    hostPlayerId: PlayerId = 'p1',
   ) {
     this.state = state;
     this.role = role;
-    this.localPlayerId = role === 'host' ? 'p1' : 'p2';
-    this.remotePlayerId = role === 'host' ? 'p2' : 'p1';
+    this.hostPlayerId = hostPlayerId;
+    this.localPlayerId = role === 'host' ? hostPlayerId : hostPlayerId === 'p1' ? 'p2' : 'p1';
+    this.remotePlayerId = this.localPlayerId === 'p1' ? 'p2' : 'p1';
     this.transport = transport;
     this.callbacks = callbacks;
     this.rng = createSeededRng(0);
+  }
+
+  private applyPlayerRoles(hostPlayerId: PlayerId): void {
+    this.hostPlayerId = hostPlayerId;
+    this.localPlayerId =
+      this.role === 'host' ? hostPlayerId : hostPlayerId === 'p1' ? 'p2' : 'p1';
+    this.remotePlayerId = this.localPlayerId === 'p1' ? 'p2' : 'p1';
   }
 
   public isReady(): boolean {
@@ -850,16 +870,24 @@ export class OnlineMatchSync {
     );
   }
 
-  /** Called by Host once the P2P DataChannel opens to broadcast the initial wind seed. */
-  public initializeHostMatch(seed: number = createRandomSeed()): void {
+  /** Called by Host once the P2P DataChannel opens to broadcast initial seed and assigned sides. */
+  public initializeHostMatch(
+    seed: number = createRandomSeed(),
+    hostPlayerId: PlayerId = this.hostPlayerId,
+  ): void {
     if (this.role !== 'host') {
       return;
     }
+    this.applyPlayerRoles(hostPlayerId);
     this.rng = createSeededRng(seed);
     this.pendingRemoteQueue.length = 0;
     restartGame(this.state, this.rng);
     this.matchReady = true;
-    this.transport.send({ type: 'match_init', windSeed: seed });
+    this.transport.send({
+      type: 'match_init',
+      windSeed: seed,
+      hostPlayerId: this.hostPlayerId,
+    });
     this.callbacks.onMatchReady?.();
   }
 
@@ -927,7 +955,11 @@ export class OnlineMatchSync {
       this.rng = createSeededRng(seed);
       this.pendingRemoteQueue.length = 0;
       restartGame(this.state, this.rng);
-      this.transport.send({ type: 'restart_match', windSeed: seed });
+      this.transport.send({
+        type: 'restart_match',
+        windSeed: seed,
+        hostPlayerId: this.hostPlayerId,
+      });
       this.callbacks.onMatchRestarted?.();
       return true;
     }
@@ -951,6 +983,7 @@ export class OnlineMatchSync {
         if (this.role !== 'guest') {
           return;
         }
+        this.applyPlayerRoles(message.hostPlayerId);
         this.rng = createSeededRng(message.windSeed);
         this.pendingRemoteQueue.length = 0;
         restartGame(this.state, this.rng);
@@ -962,6 +995,7 @@ export class OnlineMatchSync {
         if (this.role !== 'guest') {
           return;
         }
+        this.applyPlayerRoles(message.hostPlayerId);
         this.rng = createSeededRng(message.windSeed);
         this.pendingRemoteQueue.length = 0;
         restartGame(this.state, this.rng);

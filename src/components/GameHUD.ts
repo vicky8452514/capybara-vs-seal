@@ -23,10 +23,14 @@ export type SessionConnectionState =
   | 'connected'
   | 'disconnected';
 
+export type GameSessionMode = 'single' | 'local' | 'online';
+
 export interface GameHudSessionInfo {
-  readonly mode: 'local' | 'online';
+  readonly mode: GameSessionMode;
   readonly connectionState: SessionConnectionState;
   readonly localPlayerId: PlayerId | null;
+  readonly aiPlayerId: PlayerId | null;
+  readonly isRoomHost: boolean;
   readonly roomCode: string | null;
   readonly matchReady: boolean;
   readonly rematchRequested: boolean;
@@ -36,6 +40,8 @@ const DEFAULT_LOCAL_SESSION: GameHudSessionInfo = {
   mode: 'local',
   connectionState: 'local',
   localPlayerId: null,
+  aiPlayerId: null,
+  isRoomHost: false,
   roomCode: null,
   matchReady: true,
   rematchRequested: false,
@@ -259,6 +265,8 @@ export class GameHUD {
       session.mode,
       session.connectionState,
       session.localPlayerId ?? '',
+      session.aiPlayerId ?? '',
+      session.isRoomHost ? 1 : 0,
       session.roomCode ?? '',
       session.matchReady ? 1 : 0,
       session.rematchRequested ? 1 : 0,
@@ -517,15 +525,27 @@ export class GameHUD {
     session: GameHudSessionInfo,
     copy: TranslationSchema,
   ): void {
+    const isSingle = session.mode === 'single';
     const isOnline = session.mode === 'online';
     const isConnected = session.connectionState === 'connected';
     const isDisconnected = session.connectionState === 'disconnected';
-    const isGuest = isOnline && session.localPlayerId === 'p2';
+    const isGuest = isOnline && !session.isRoomHost;
+
+    this.playerCards.p1.badgeEl.textContent =
+      isSingle && session.aiPlayerId === 'p1'
+        ? `${copy.hud.p1Badge} · ${copy.hud.cpuTag}`
+        : copy.hud.p1Badge;
+    this.playerCards.p2.badgeEl.textContent =
+      isSingle && session.aiPlayerId === 'p2'
+        ? `${copy.hud.p2Badge} · ${copy.hud.cpuTag}`
+        : copy.hud.p2Badge;
 
     this.modeBadgeEl.classList.toggle('hud-mode-badge--online', isOnline && !isDisconnected);
     this.modeBadgeEl.classList.toggle('hud-mode-badge--disconnected', isDisconnected);
 
-    if (!isOnline) {
+    if (isSingle) {
+      this.modeBadgeEl.textContent = copy.hud.modeSingleBadge;
+    } else if (!isOnline) {
       this.modeBadgeEl.textContent = copy.hud.modeLocalBadge;
     } else if (isDisconnected) {
       this.modeBadgeEl.textContent = copy.hud.modeDisconnectedBadge;
@@ -572,7 +592,9 @@ export class GameHUD {
       const isActive = isMatchActive && state.activePlayerId === playerId;
       const isLocalPlayerAllowed =
         session.mode === 'local' ||
-        (session.connectionState === 'connected' &&
+        (session.mode === 'single' && session.localPlayerId === playerId) ||
+        (session.mode === 'online' &&
+          session.connectionState === 'connected' &&
           session.matchReady &&
           session.localPlayerId === playerId);
 
@@ -609,6 +631,24 @@ export class GameHUD {
     }
 
     this.hintPillEl.hidden = false;
+
+    if (session.mode === 'single' && state.activePlayerId === session.aiPlayerId) {
+      const cpuName = copy.players[state.players[state.activePlayerId].nameKey];
+      if (state.phase === 'charging') {
+        this.hintPillEl.textContent = formatMessage(copy.hud.cpuChargingTemplate, {
+          player: cpuName,
+        });
+        return;
+      }
+      if (state.phase === 'flying') {
+        this.hintPillEl.textContent = copy.hud.flyingHint;
+        return;
+      }
+      this.hintPillEl.textContent = formatMessage(copy.hud.cpuThinkingTemplate, {
+        player: cpuName,
+      });
+      return;
+    }
 
     if (session.mode === 'online') {
       if (session.connectionState === 'disconnected') {

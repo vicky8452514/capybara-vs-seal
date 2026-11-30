@@ -15,11 +15,14 @@ import {
   windLevelToAcceleration,
 } from '../src/core/physics.ts';
 import type { ShotOutcome } from '../src/core/physics.ts';
+import type { GameState } from '../src/core/gameState.ts';
 import {
+  AiTurnController,
   advanceGame,
   applyDamage,
   applyHeal,
   canUseItem,
+  computeAiShotPlan,
   createInitialGameState,
   releaseCharge,
   restartGame,
@@ -615,12 +618,13 @@ describe('Phase 4 network protocol, room codes & deterministic sync', () => {
 
   it('serializes and strictly validates protocol messages while rejecting malformed payloads', () => {
     const validMessages: NetworkMessage[] = [
-      { type: 'match_init', windSeed: 123456789 },
+      { type: 'match_init', windSeed: 123456789, hostPlayerId: 'p1' },
+      { type: 'match_init', windSeed: 987654321, hostPlayerId: 'p2' },
       { type: 'charge_start', playerId: 'p1', roundNumber: 1 },
       { type: 'item_action', playerId: 'p2', roundNumber: 2, item: 'heal' },
       { type: 'throw_action', playerId: 'p1', roundNumber: 1, buff: 'powerAttack', chargePower: 0.72 },
       { type: 'throw_action', playerId: 'p2', roundNumber: 3, buff: null, chargePower: 0 },
-      { type: 'restart_match', windSeed: 987654321 },
+      { type: 'restart_match', windSeed: 987654321, hostPlayerId: 'p2' },
       { type: 'rematch_request', playerId: 'p2' },
     ];
 
@@ -632,7 +636,12 @@ describe('Phase 4 network protocol, room codes & deterministic sync', () => {
 
     assert.equal(parseNetworkMessage('{not-json'), null);
     assert.equal(parseNetworkMessage({ type: 'unknown' }), null);
-    assert.equal(parseNetworkMessage({ type: 'match_init', windSeed: -1 }), null);
+    assert.equal(parseNetworkMessage({ type: 'match_init', windSeed: -1, hostPlayerId: 'p1' }), null);
+    assert.equal(parseNetworkMessage({ type: 'match_init', windSeed: 123 }), null);
+    assert.equal(
+      parseNetworkMessage({ type: 'restart_match', windSeed: 123, hostPlayerId: 'p3' }),
+      null,
+    );
     assert.equal(
       parseNetworkMessage({ type: 'throw_action', playerId: 'p1', roundNumber: 1, buff: null, chargePower: 1.05 }),
       null,
@@ -800,5 +809,139 @@ describe('Phase 4 network protocol, room codes & deterministic sync', () => {
     assert.equal(hostState.roundNumber, 2);
     assert.equal(hostState.windLevel, guestState.windLevel);
     assert.equal(hostSync.canLocalAct(), true);
+  });
+
+  it('allows host to select Harp Seal (P2) while assigning Capybara (P1) to guest', () => {
+    const hostState = createInitialGameState(() => 0.1);
+    const guestState = createInitialGameState(() => 0.9);
+
+    let hostSync!: OnlineMatchSync;
+    let guestSync!: OnlineMatchSync;
+
+    const pair = createMemoryTransportPair(
+      'SEAL99',
+      {
+        onMessage: (msg) => hostSync.handleIncomingMessage(msg),
+      },
+      {
+        onMessage: (msg) => guestSync.handleIncomingMessage(msg),
+      },
+    );
+
+    hostSync = new OnlineMatchSync(hostState, 'host', pair.host, {}, 'p2');
+    guestSync = new OnlineMatchSync(guestState, 'guest', pair.guest);
+
+    pair.connect();
+    hostSync.initializeHostMatch(515151, 'p2');
+
+    // Host owns P2 (Harp Seal), Guest owns P1 (Capybara) and acts first in Round 1.
+    assert.equal(hostSync.localPlayerId, 'p2');
+    assert.equal(guestSync.localPlayerId, 'p1');
+    assert.equal(hostState.activePlayerId, 'p1');
+    assert.equal(guestSync.canLocalAct(), true);
+    assert.equal(hostSync.canLocalAct(), false);
+    assert.equal(hostSync.localStartCharge(), false);
+
+    // Guest (P1) throws first, then Host (P2) throws, advancing to Round 2 with matching wind.
+    assert.equal(guestSync.localStartCharge(), true);
+    guestState.chargePower = 0.52;
+    assert.equal(guestSync.localReleaseCharge(), true);
+    stepBothSyncUntilIdle(hostSync, hostState, guestSync, guestState);
+
+    assert.equal(hostState.activePlayerId, 'p2');
+    assert.equal(hostSync.canLocalAct(), true);
+    assert.equal(guestSync.canLocalAct(), false);
+
+    assert.equal(hostSync.localStartCharge(), true);
+    hostState.chargePower = 0.48;
+    assert.equal(hostSync.localReleaseCharge(), true);
+    stepBothSyncUntilIdle(hostSync, hostState, guestSync, guestState);
+
+    assert.equal(hostState.roundNumber, 2);
+    assert.equal(guestState.roundNumber, 2);
+    assert.equal(hostState.windLevel, guestState.windLevel);
+
+    // Guest requests rematch; Host resets and preserves host=p2 / guest=p1 sides.
+    assert.equal(guestSync.localRestart(), true);
+    assert.equal(hostState.roundNumber, 1);
+    assert.equal(guestState.roundNumber, 1);
+    assert.equal(hostSync.localPlayerId, 'p2');
+    assert.equal(guestSync.localPlayerId, 'p1');
+    assert.equal(hostState.windLevel, guestState.windLevel);
+  });
+
+  it('plans ~30% accurate AI shots for P1 and P2, realistic misses, and heal behavior', () => {
+    const fixedDt = GAME_CONFIG.physics.fixedStepSec;
+    const hitRollRng = () => 0.1;
+    const missRollRng = () => 0.6;
+
+    const runAiTurn = (
+      state: GameState,
+      ai: AiTurnController,
+      aiId: 'p1' | 'p2',
+      rng: () => number,
+      maxSteps = 600,
+    ): void => {
+      for (let step = 0; step < maxSteps; step += 1) {
+        ai.step(state, aiId, fixedDt, rng);
+        advanceGame(state, fixedDt, rng);
+        if (state.activePlayerId !== aiId && state.phase === 'idle') {
+          break;
+        }
+      }
+    };
+
+    // Case A: Accurate roll (< 0.3) hits P2 cleanly when AI plays P1.
+    const stateAiP1 = createInitialGameState(() => 0.5);
+    const aiP1 = new AiTurnController();
+    const planP1 = computeAiShotPlan(stateAiP1, 'p1', hitRollRng);
+    assert.ok(planP1.targetPower >= GAME_CONFIG.ai.minPower && planP1.targetPower <= GAME_CONFIG.ai.maxPower);
+
+    runAiTurn(stateAiP1, aiP1, 'p1', hitRollRng);
+    assert.equal(stateAiP1.activePlayerId, 'p2');
+    assert.ok(stateAiP1.players.p2.hp < stateAiP1.players.p2.maxHp, 'Hit roll (<0.3) should hit P2');
+
+    // Case B: Miss roll (>= 0.3) intentionally misses P2 realistically.
+    const stateAiMiss = createInitialGameState(() => 0.5);
+    const aiMiss = new AiTurnController();
+    runAiTurn(stateAiMiss, aiMiss, 'p1', missRollRng);
+    assert.equal(stateAiMiss.activePlayerId, 'p2');
+    assert.equal(stateAiMiss.players.p2.hp, stateAiMiss.players.p2.maxHp, 'Miss roll (>=0.3) should not hit P2');
+
+    // Case C: AI controls P2 (Harp Seal) and heals when below heal threshold.
+    const stateAiP2: GameState = createInitialGameState(() => 0.5);
+    stateAiP2.activePlayerId = 'p2';
+    applyDamage(stateAiP2.players.p2, 60);
+    const aiP2 = new AiTurnController();
+    runAiTurn(stateAiP2, aiP2, 'p2', hitRollRng, 120);
+    assert.equal(stateAiP2.players.p2.hp, 70);
+    assert.equal(stateAiP2.players.p2.inventory.heal, 0);
+    assert.equal(stateAiP2.activePlayerId, 'p1');
+    assert.equal(stateAiP2.roundNumber, 2);
+
+    // Case D: AI P2 hits on accurate roll across wind when heal is spent.
+    stateAiP2.activePlayerId = 'p2';
+    runAiTurn(stateAiP2, aiP2, 'p2', hitRollRng);
+    assert.equal(stateAiP2.activePlayerId, 'p1');
+    assert.ok(stateAiP2.players.p1.hp < stateAiP2.players.p1.maxHp, 'Hit roll (<0.3) should hit P1');
+
+    // Case E: Empirical hit rate across 200 seeded trials stays tightly centered around 30%.
+    assert.equal(GAME_CONFIG.ai.accuracyRate, 0.3);
+    let hits = 0;
+    const trials = 200;
+    for (let i = 0; i < trials; i += 1) {
+      const trialState = createInitialGameState(() => 0.5);
+      trialState.windLevel = (i % 21) - 10;
+      const trialAi = new AiTurnController();
+      runAiTurn(trialState, trialAi, 'p1', createSeededRng(1000 + i));
+      if (trialState.players.p2.hp < trialState.players.p2.maxHp) {
+        hits += 1;
+      }
+    }
+    const empiricalRate = hits / trials;
+    assert.ok(
+      empiricalRate >= 0.22 && empiricalRate <= 0.38,
+      `Expected ~30% AI hit rate across ${trials} trials, observed ${(empiricalRate * 100).toFixed(1)}% (${hits}/${trials})`,
+    );
   });
 });

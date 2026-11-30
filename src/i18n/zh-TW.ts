@@ -15,6 +15,7 @@ export interface TranslationSchema {
   readonly hud: {
     readonly p1Badge: string;
     readonly p2Badge: string;
+    readonly cpuTag: string;
     readonly hp: string;
     readonly hpValueTemplate: string;
     readonly wind: string;
@@ -30,12 +31,15 @@ export interface TranslationSchema {
     readonly flyingHint: string;
     readonly restart: string;
     readonly lobby: string;
+    readonly modeSingleBadge: string;
     readonly modeLocalBadge: string;
     readonly modeConnectingBadge: string;
     readonly modeWaitingBadgeTemplate: string;
     readonly modeOnlineHostBadgeTemplate: string;
     readonly modeOnlineGuestBadgeTemplate: string;
     readonly modeDisconnectedBadge: string;
+    readonly cpuThinkingTemplate: string;
+    readonly cpuChargingTemplate: string;
     readonly waitingOpponentTurnTemplate: string;
     readonly opponentChargingTemplate: string;
     readonly syncingMatchHint: string;
@@ -48,13 +52,24 @@ export interface TranslationSchema {
   readonly lobby: {
     readonly title: string;
     readonly subtitle: string;
+    readonly singleModeTab: string;
+    readonly localModeTab: string;
+    readonly onlineModeTab: string;
+    readonly singlePickHint: string;
+    readonly singleStartButton: string;
+    readonly pickRequiredButton: string;
+    readonly clearPickButton: string;
+    readonly pickSelectedTag: string;
+    readonly pickCapybaraDesc: string;
+    readonly pickSealDesc: string;
     readonly localCardTitle: string;
     readonly localCardDesc: string;
     readonly localPlayButton: string;
-    readonly onlineDivider: string;
+    readonly onlineCapacityNote: string;
     readonly hostTab: string;
     readonly joinTab: string;
-    readonly hostHint: string;
+    readonly hostPickHint: string;
+    readonly hostSideSummaryTemplate: string;
     readonly createRoomButton: string;
     readonly creatingRoom: string;
     readonly roomCodeLabel: string;
@@ -63,6 +78,7 @@ export interface TranslationSchema {
     readonly copyLinkButton: string;
     readonly copiedFeedback: string;
     readonly cancelWaitingButton: string;
+    readonly joinHint: string;
     readonly joinInputLabel: string;
     readonly joinInputPlaceholder: string;
     readonly joinRoomButton: string;
@@ -122,6 +138,7 @@ export const zhTW: TranslationSchema = {
   hud: {
     p1Badge: 'P1',
     p2Badge: 'P2',
+    cpuTag: '電腦',
     hp: '血量',
     hpValueTemplate: '{label} {hp} / {maxHp}',
     wind: '風向',
@@ -137,16 +154,19 @@ export const zhTW: TranslationSchema = {
     flyingHint: '武器飛行中…',
     restart: '重新開始',
     lobby: '連線 / 模式',
+    modeSingleBadge: '單人 vs 電腦',
     modeLocalBadge: '單機雙人',
     modeConnectingBadge: '線上連線中…',
     modeWaitingBadgeTemplate: '等待加入 · {code}',
     modeOnlineHostBadgeTemplate: '線上 P1 · {code}',
     modeOnlineGuestBadgeTemplate: '線上 P2 · {code}',
     modeDisconnectedBadge: '連線中斷',
+    cpuThinkingTemplate: '電腦（{player}）思考中…',
+    cpuChargingTemplate: '電腦（{player}）蓄力中…',
     waitingOpponentTurnTemplate: '等待對手（{player}）行動…',
     opponentChargingTemplate: '對手（{player}）蓄力中…',
     syncingMatchHint: '正在同步對戰資料…',
-    disconnectedHint: '對手已斷線，請點上方「連線 / 模式」重新配對或切換單機雙人',
+    disconnectedHint: '對手已斷線，請點上方「連線 / 模式」重新配對或切換單機／單人',
     requestRematch: '請求再戰',
     rematchSent: '已送出再戰請求…',
     switchLanguage: 'English',
@@ -154,14 +174,25 @@ export const zhTW: TranslationSchema = {
   },
   lobby: {
     title: '選擇對戰模式',
-    subtitle: '同裝置雙人輪流對戰，或透過免費 P2P 配對碼跨裝置連線',
-    localCardTitle: '單機雙人對戰',
-    localCardDesc: '同裝置輪流蓄力投擲，無需網路即可開玩',
-    localPlayButton: '開始單機對戰',
-    onlineDivider: '或免費線上 P2P 連線對戰',
-    hostTab: '建立房間（P1 水豚）',
-    joinTab: '加入房間（P2 海豹）',
-    hostHint: '建立房間後，將 6 碼配對碼或邀請連結分享給朋友',
+    subtitle: '單人挑戰電腦、同裝置雙人，或透過免費 P2P 跨裝置開房對戰',
+    singleModeTab: '單人 vs 電腦',
+    localModeTab: '單機雙人',
+    onlineModeTab: '線上 P2P',
+    singlePickHint: '請選擇你要扮演的動物（再點一下可取消），另一方將由電腦控制：',
+    singleStartButton: '開始單人對戰',
+    pickRequiredButton: '請先選擇角色',
+    clearPickButton: '取消不選',
+    pickSelectedTag: '已選擇',
+    pickCapybaraDesc: '左側木棧道 · 投擲橘子（先手）',
+    pickSealDesc: '右側海岸邊 · 投擲小魚（後手）',
+    localCardTitle: '同裝置單機雙人對戰',
+    localCardDesc: 'P1 水豚與 P2 豎琴海豹在同一台裝置上輪流蓄力投擲，無需網路即可開玩。',
+    localPlayButton: '開始單機雙人對戰',
+    onlineCapacityNote: '每組 2 人獨立 P2P 連線，不同配對碼互不干擾，可多人同時在線上開房對戰。',
+    hostTab: '建立新房間',
+    joinTab: '加入房間',
+    hostPickHint: '可任選想扮演的一方來建立房間（再點一下可取消），加入的朋友將扮演另一方：',
+    hostSideSummaryTemplate: '你將扮演：{badge} {player}',
     createRoomButton: '建立線上房間',
     creatingRoom: '正在向免費信令伺服器註冊房間…',
     roomCodeLabel: '房間配對碼',
@@ -170,15 +201,16 @@ export const zhTW: TranslationSchema = {
     copyLinkButton: '複製邀請連結',
     copiedFeedback: '已複製！',
     cancelWaitingButton: '取消等待',
+    joinHint: '輸入朋友給你的 6 碼配對碼，將自動配對房主留下的另一隻動物。',
     joinInputLabel: '輸入 6 碼配對碼',
     joinInputPlaceholder: '例如 AB3K9M',
     joinRoomButton: '加入對戰',
     joiningRoomTemplate: '正在連線至房間 {code}…',
-    syncingRoom: '連線成功！正在同步初始風向…',
+    syncingRoom: '連線成功！正在同步雙方角色與風向…',
     cancelJoinButton: '取消連線',
     backToGameButton: '返回目前對戰',
     disconnectedTitle: '與對手的連線已中斷',
-    disconnectedDesc: 'P2P 連線已關閉。你可以重新建立／加入房間，或直接切換回單機雙人模式繼續遊玩。',
+    disconnectedDesc: 'P2P 連線已關閉。你可以重新建立／加入房間，或切換為單人／單機雙人繼續遊玩。',
     errors: {
       invalid_room_code: '請輸入有效的 6 碼配對碼（不含 O / I / L / 0 / 1）。',
       room_not_found: '找不到此房間，請確認配對碼或房主是否仍在等候。',
