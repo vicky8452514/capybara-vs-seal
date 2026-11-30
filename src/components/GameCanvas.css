@@ -45,3 +45,7 @@ body,
   touch-action: none;
   cursor: crosshair;
 }
+
+.game-canvas--locked {
+  cursor: default;
+}

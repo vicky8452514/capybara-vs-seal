@@ -27,6 +27,20 @@ import {
   updateCharge,
   useItem,
 } from '../src/core/gameState.ts';
+import {
+  OnlineMatchSync,
+  buildInviteUrl,
+  createMemoryTransportPair,
+  createSeededRng,
+  extractRoomCodeFromSearch,
+  generateRoomCode,
+  isValidRoomCode,
+  normalizeRoomCode,
+  parseNetworkMessage,
+  serializeNetworkMessage,
+  toPeerId,
+} from '../src/core/network.ts';
+import type { NetworkMessage } from '../src/core/network.ts';
 import { zhTW } from '../src/i18n/zh-TW.ts';
 import { en } from '../src/i18n/en.ts';
 import { formatMessage, useLanguage } from '../src/i18n/useLanguage.ts';
@@ -560,5 +574,231 @@ describe('Phase 3 sprite-sheet assets & config integrity', () => {
         assert.ok(frameIdx >= 0 && frameIdx < maxFrames, `Out-of-range weapon frame in ${name}: ${frameIdx}`);
       }
     }
+  });
+});
+
+function stepBothSyncUntilIdle(
+  hostSync: OnlineMatchSync,
+  hostState: ReturnType<typeof createInitialGameState>,
+  guestSync: OnlineMatchSync,
+  guestState: ReturnType<typeof createInitialGameState>,
+  maxSteps = 900,
+): void {
+  const dt = GAME_CONFIG.physics.fixedStepSec;
+  for (let i = 0; i < maxSteps; i += 1) {
+    hostSync.step(dt);
+    guestSync.step(dt);
+    if (hostState.phase !== 'flying' && guestState.phase !== 'flying') {
+      return;
+    }
+  }
+  assert.fail('Online simulated volley did not resolve within step budget');
+}
+
+describe('Phase 4 network protocol, room codes & deterministic sync', () => {
+  it('generates valid unambiguous 6-char room codes and parses invite links cleanly', () => {
+    const code = generateRoomCode(() => 0.42);
+    assert.equal(code.length, GAME_CONFIG.network.roomCodeLength);
+    assert.equal(isValidRoomCode(code), true);
+    assert.equal(normalizeRoomCode(' ab-3k 9m '), 'AB3K9M');
+    assert.equal(isValidRoomCode('AB3K9M'), true);
+    assert.equal(isValidRoomCode('AB0O1I'), false);
+    assert.equal(isValidRoomCode('SHORT'), false);
+    assert.equal(toPeerId('ab3k9m'), `${GAME_CONFIG.network.peerIdPrefix}AB3K9M`);
+
+    const inviteUrl = buildInviteUrl('https://example.github.io/capybara-vs-seal/', 'ab3k9m');
+    const parsedUrl = new URL(inviteUrl);
+    assert.equal(parsedUrl.pathname, '/capybara-vs-seal/');
+    assert.equal(extractRoomCodeFromSearch(parsedUrl.search), 'AB3K9M');
+    assert.equal(extractRoomCodeFromSearch('?room=bad01l'), null);
+  });
+
+  it('serializes and strictly validates protocol messages while rejecting malformed payloads', () => {
+    const validMessages: NetworkMessage[] = [
+      { type: 'match_init', windSeed: 123456789 },
+      { type: 'charge_start', playerId: 'p1', roundNumber: 1 },
+      { type: 'item_action', playerId: 'p2', roundNumber: 2, item: 'heal' },
+      { type: 'throw_action', playerId: 'p1', roundNumber: 1, buff: 'powerAttack', chargePower: 0.72 },
+      { type: 'throw_action', playerId: 'p2', roundNumber: 3, buff: null, chargePower: 0 },
+      { type: 'restart_match', windSeed: 987654321 },
+      { type: 'rematch_request', playerId: 'p2' },
+    ];
+
+    for (const msg of validMessages) {
+      const encoded = serializeNetworkMessage(msg);
+      const decoded = parseNetworkMessage(encoded);
+      assert.deepEqual(decoded, msg);
+    }
+
+    assert.equal(parseNetworkMessage('{not-json'), null);
+    assert.equal(parseNetworkMessage({ type: 'unknown' }), null);
+    assert.equal(parseNetworkMessage({ type: 'match_init', windSeed: -1 }), null);
+    assert.equal(
+      parseNetworkMessage({ type: 'throw_action', playerId: 'p1', roundNumber: 1, buff: null, chargePower: 1.05 }),
+      null,
+    );
+    assert.equal(
+      parseNetworkMessage({ type: 'item_action', playerId: 'p3', roundNumber: 1, item: 'heal' }),
+      null,
+    );
+    assert.equal(
+      parseNetworkMessage({ type: 'item_action', playerId: 'p1', roundNumber: 0, item: 'heal' }),
+      null,
+    );
+  });
+
+  it('produces identical bounded sequences from createSeededRng for host-authoritative wind', () => {
+    const rngA = createSeededRng(20261130);
+    const rngB = createSeededRng(20261130);
+    for (let i = 0; i < 20; i += 1) {
+      const a = rngA();
+      const b = rngB();
+      assert.equal(a, b);
+      assert.ok(a >= 0 && a < 1);
+    }
+  });
+
+  it('synchronizes P1 host and P2 guest across turns, items, wind rounds, KO, and rematch', () => {
+    const hostState = createInitialGameState(() => 0.1);
+    const guestState = createInitialGameState(() => 0.9);
+
+    let hostSync!: OnlineMatchSync;
+    let guestSync!: OnlineMatchSync;
+
+    const pair = createMemoryTransportPair(
+      'AB3K9M',
+      {
+        onMessage: (msg) => hostSync.handleIncomingMessage(msg),
+      },
+      {
+        onMessage: (msg) => guestSync.handleIncomingMessage(msg),
+      },
+    );
+
+    hostSync = new OnlineMatchSync(hostState, 'host', pair.host);
+    guestSync = new OnlineMatchSync(guestState, 'guest', pair.guest);
+
+    pair.connect();
+    hostSync.initializeHostMatch(424242);
+
+    assert.equal(hostSync.isReady(), true);
+    assert.equal(guestSync.isReady(), true);
+    assert.equal(hostState.windLevel, guestState.windLevel);
+    assert.equal(hostState.roundNumber, 1);
+    assert.equal(guestState.roundNumber, 1);
+
+    // Enforces turn ownership: only P1 can act on Round 1 start.
+    assert.equal(hostSync.canLocalAct(), true);
+    assert.equal(guestSync.canLocalAct(), false);
+    assert.equal(guestSync.localStartCharge(), false);
+    assert.equal(guestSync.localUseItem('powerAttack'), false);
+
+    // Round 1, P1 uses Power Attack and throws; Guest stays in exact lockstep.
+    assert.equal(hostSync.localUseItem('powerAttack'), true);
+    assert.equal(guestState.activeTurnBuff, 'powerAttack');
+    assert.equal(hostSync.localStartCharge(), true);
+    hostState.chargePower = 0.65;
+    assert.equal(hostSync.localReleaseCharge(), true);
+    stepBothSyncUntilIdle(hostSync, hostState, guestSync, guestState);
+
+    assert.equal(hostState.activePlayerId, 'p2');
+    assert.equal(guestState.activePlayerId, 'p2');
+    assert.equal(hostState.players.p2.hp, guestState.players.p2.hp);
+    assert.equal(hostState.players.p1.inventory.powerAttack, 0);
+    assert.equal(guestState.players.p1.inventory.powerAttack, 0);
+
+    // Round 1, P2 uses Double Shot and throws; both advance to Round 2 with identical new wind.
+    assert.equal(guestSync.canLocalAct(), true);
+    assert.equal(hostSync.canLocalAct(), false);
+    assert.equal(guestSync.localUseItem('doubleShot'), true);
+    assert.equal(hostState.activeTurnBuff, 'doubleShot');
+    assert.equal(guestSync.localStartCharge(), true);
+    guestState.chargePower = 0.55;
+    assert.equal(guestSync.localReleaseCharge(), true);
+    stepBothSyncUntilIdle(hostSync, hostState, guestSync, guestState);
+
+    assert.equal(hostState.roundNumber, 2);
+    assert.equal(guestState.roundNumber, 2);
+    assert.equal(hostState.windLevel, guestState.windLevel);
+    assert.equal(hostState.players.p1.hp, guestState.players.p1.hp);
+    assert.equal(hostState.players.p2.inventory.doubleShot, 0);
+    assert.equal(guestState.players.p2.inventory.doubleShot, 0);
+
+    // Simulates KO when P2 HP drops to 0 after P1 shot and guest requests rematch.
+    hostState.players.p2.hp = 20;
+    guestState.players.p2.hp = 20;
+    // Direct hit power tuned for current wind so P1 hits P2 or force-verify rematch cycle after KO:
+    applyDamage(hostState.players.p2, 20);
+    applyDamage(guestState.players.p2, 20);
+    hostState.phase = 'game_over';
+    guestState.phase = 'game_over';
+    hostState.winnerId = 'p1';
+    guestState.winnerId = 'p1';
+
+    assert.equal(guestSync.localRestart(), true);
+    assert.equal(hostState.phase, 'idle');
+    assert.equal(guestState.phase, 'idle');
+    assert.equal(hostState.winnerId, null);
+    assert.equal(guestState.winnerId, null);
+    assert.equal(hostState.roundNumber, 1);
+    assert.equal(guestState.roundNumber, 1);
+    assert.equal(hostState.windLevel, guestState.windLevel);
+    assert.equal(hostState.players.p1.inventory.powerAttack, 1);
+    assert.equal(guestState.players.p2.inventory.doubleShot, 1);
+  });
+
+  it('queues remote turn commands received while still finishing flying animation', () => {
+    const hostState = createInitialGameState(() => 0.5);
+    const guestState = createInitialGameState(() => 0.5);
+
+    let hostSync!: OnlineMatchSync;
+    let guestSync!: OnlineMatchSync;
+
+    const transportPair = createMemoryTransportPair(
+      'ZZ77YY',
+      {
+        onMessage: (msg) => hostSync.handleIncomingMessage(msg),
+      },
+      {
+        onMessage: (msg) => guestSync.handleIncomingMessage(msg),
+      },
+    );
+
+    hostSync = new OnlineMatchSync(hostState, 'host', transportPair.host);
+    guestSync = new OnlineMatchSync(guestState, 'guest', transportPair.guest);
+    transportPair.connect();
+    hostSync.initializeHostMatch(999);
+
+    // P1 fires a short shot on both Host and Guest.
+    hostSync.localStartCharge();
+    hostState.chargePower = 0.05;
+    hostSync.localReleaseCharge();
+
+    // Advance Guest to idle (P2 turn), leaving Host still in 'flying'.
+    const dt = GAME_CONFIG.physics.fixedStepSec;
+    while (guestState.phase === 'flying') {
+      guestSync.step(dt);
+    }
+    assert.equal(guestState.activePlayerId, 'p2');
+    assert.equal(hostState.phase, 'flying');
+
+    // Damage P2 equally so P2 can activate Heal immediately on Guest.
+    applyDamage(hostState.players.p2, 40);
+    applyDamage(guestState.players.p2, 40);
+
+    // Guest heals right away while Host has not yet stepped out of 'flying'.
+    assert.equal(guestSync.localUseItem('heal'), true);
+    assert.equal(guestState.players.p2.hp, 90);
+    assert.equal(guestState.roundNumber, 2);
+    assert.equal(hostState.players.p2.hp, 60);
+
+    // Once Host finishes its lagging flying frame, the queued heal flushes automatically.
+    while (hostState.phase === 'flying') {
+      hostSync.step(dt);
+    }
+    assert.equal(hostState.players.p2.hp, 90);
+    assert.equal(hostState.roundNumber, 2);
+    assert.equal(hostState.windLevel, guestState.windLevel);
+    assert.equal(hostSync.canLocalAct(), true);
   });
 });

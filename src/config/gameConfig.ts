@@ -99,6 +99,7 @@ export const GAME_CONFIG = {
     windMaxLevel: 10,
     windForcePerLevel: 22,
     subStepSec: 1 / 120,
+    fixedStepSec: 1 / 60,
     maxFrameDeltaSec: 0.05,
   },
   weapon: {
@@ -246,5 +247,20 @@ export const GAME_CONFIG = {
     groundBodyColor: '#d9ad62',
     groundLineColor: '#a37b3b',
     feedbackDurationSec: 1.6,
+  },
+  network: {
+    roomCodeLength: 6,
+    // Excludes visually ambiguous characters (0/O, 1/I/L) for cleaner code sharing.
+    roomCodeAlphabet: '23456789ABCDEFGHJKLMNPQRSTUVWXYZ',
+    peerIdPrefix: 'capy-seal-v1-',
+    roomQueryParam: 'room',
+    connectTimeoutMs: 15000,
+    heartbeatIntervalMs: 2000,
+    heartbeatTimeoutMs: 5500,
+    maxHostIdRetries: 4,
+    iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+    ],
   },
 } as const;

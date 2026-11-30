@@ -313,6 +313,60 @@ export function releaseCharge(state: GameState): boolean {
   return true;
 }
 
+/** Applies a remote player's charge-start notification when turn and round align. */
+export function applyRemoteStartCharge(
+  state: GameState,
+  playerId: PlayerId,
+  roundNumber: number,
+): boolean {
+  if (state.activePlayerId !== playerId || state.roundNumber !== roundNumber) {
+    return false;
+  }
+  return startCharge(state);
+}
+
+/** Applies a remote player's item activation when turn and round align. */
+export function applyRemoteItem(
+  state: GameState,
+  playerId: PlayerId,
+  roundNumber: number,
+  itemType: ItemType,
+  rng: () => number = Math.random,
+): boolean {
+  if (state.activePlayerId !== playerId || state.roundNumber !== roundNumber) {
+    return false;
+  }
+  return useItem(state, itemType, rng);
+}
+
+/** Applies a remote player's authoritative throw power and buff cleanly via releaseCharge. */
+export function applyRemoteThrow(
+  state: GameState,
+  params: {
+    readonly playerId: PlayerId;
+    readonly roundNumber: number;
+    readonly buff: BuffItemType | null;
+    readonly chargePower: number;
+  },
+): boolean {
+  if (state.winnerId !== null) {
+    return false;
+  }
+  if (state.phase !== 'idle' && state.phase !== 'charging') {
+    return false;
+  }
+  if (state.activePlayerId !== params.playerId || state.roundNumber !== params.roundNumber) {
+    return false;
+  }
+
+  const shooter = state.players[params.playerId];
+  state.activeTurnBuff =
+    params.buff !== null && shooter.inventory[params.buff] > 0 ? params.buff : null;
+  state.phase = 'charging';
+  state.chargePower = clamp(params.chargePower, 0, 1);
+  return releaseCharge(state);
+}
+
 /** Advances charging, active projectile volleys, collisions, turn switching, and feedback timers. */
 export function advanceGame(
   state: GameState,

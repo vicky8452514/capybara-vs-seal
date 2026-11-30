@@ -16,6 +16,7 @@ import { formatMessage, useLanguage } from '../i18n/useLanguage.ts';
 export interface GameCanvasHandlers {
   readonly onStartCharge: () => void;
   readonly onReleaseCharge: () => void;
+  readonly canControl?: () => boolean;
 }
 
 interface CachedImage {
@@ -69,6 +70,9 @@ export class GameCanvas {
   /** Renders a complete 1280x720 frame and advances visual sprite-sheet timers. */
   public render(state: GameState, dt = 0): void {
     this.updateVisualTimers(state, dt);
+
+    const canControlNow = this.isControlAllowed() && state.phase !== 'game_over';
+    this.canvasElement.classList.toggle('game-canvas--locked', !canControlNow);
 
     const ctx = this.ctx;
     const { width, height } = GAME_CONFIG.canvas;
@@ -212,9 +216,27 @@ export class GameCanvas {
     return clip.frames[step % clip.frames.length];
   }
 
+  /** Clears any held pointer or keyboard charge input without firing a release. */
+  public resetInputState(): void {
+    if (this.activePointerId !== null) {
+      if (this.canvasElement.hasPointerCapture(this.activePointerId)) {
+        this.canvasElement.releasePointerCapture(this.activePointerId);
+      }
+      this.activePointerId = null;
+    }
+    this.isSpaceHeld = false;
+  }
+
+  private isControlAllowed(): boolean {
+    return this.handlers.canControl ? this.handlers.canControl() : true;
+  }
+
   private bindInputEvents(): void {
     this.canvasElement.addEventListener('pointerdown', (event: PointerEvent) => {
       if (event.button !== 0 && event.pointerType === 'mouse') {
+        return;
+      }
+      if (!this.isControlAllowed()) {
         return;
       }
       event.preventDefault();
@@ -241,7 +263,14 @@ export class GameCanvas {
       if (event.code !== 'Space' || event.repeat || this.isSpaceHeld) {
         return;
       }
-      if (event.target instanceof HTMLButtonElement || event.target instanceof HTMLInputElement) {
+      if (
+        event.target instanceof HTMLButtonElement ||
+        event.target instanceof HTMLInputElement ||
+        event.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
+      if (!this.isControlAllowed()) {
         return;
       }
       event.preventDefault();

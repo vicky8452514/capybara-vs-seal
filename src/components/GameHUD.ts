@@ -13,7 +13,33 @@ export interface GameHUDHandlers {
   readonly onUseItem: (item: ItemType) => void;
   readonly onRestart: () => void;
   readonly onToggleLanguage: () => void;
+  readonly onOpenLobby: () => void;
 }
+
+export type SessionConnectionState =
+  | 'local'
+  | 'connecting'
+  | 'waiting'
+  | 'connected'
+  | 'disconnected';
+
+export interface GameHudSessionInfo {
+  readonly mode: 'local' | 'online';
+  readonly connectionState: SessionConnectionState;
+  readonly localPlayerId: PlayerId | null;
+  readonly roomCode: string | null;
+  readonly matchReady: boolean;
+  readonly rematchRequested: boolean;
+}
+
+const DEFAULT_LOCAL_SESSION: GameHudSessionInfo = {
+  mode: 'local',
+  connectionState: 'local',
+  localPlayerId: null,
+  roomCode: null,
+  matchReady: true,
+  rematchRequested: false,
+};
 
 interface ItemButtonRefs {
   readonly buttonEl: HTMLButtonElement;
@@ -40,6 +66,8 @@ export class GameHUD {
   private readonly windLabelEl: HTMLDivElement;
   private readonly windReadoutEl: HTMLDivElement;
   private readonly windBarEl: HTMLDivElement;
+  private readonly modeBadgeEl: HTMLSpanElement;
+  private readonly lobbyButtonEl: HTMLButtonElement;
   private readonly langButtonEl: HTMLButtonElement;
   private readonly restartTopButtonEl: HTMLButtonElement;
 
@@ -61,6 +89,7 @@ export class GameHUD {
   private cachedPhase: GameState['phase'] | null = null;
   private cachedWinnerId: PlayerId | null = null;
   private cachedInventoryKey = '';
+  private cachedSessionKey = '';
 
   constructor(handlers: GameHUDHandlers) {
     this.element = document.createElement('div');
@@ -109,6 +138,23 @@ export class GameHUD {
     const utilityRow = document.createElement('div');
     utilityRow.className = 'hud-utility-row';
 
+    this.modeBadgeEl = document.createElement('span');
+    this.modeBadgeEl.className = 'hud-mode-badge';
+    this.modeBadgeEl.dataset.testid = 'hud-mode-badge';
+
+    this.lobbyButtonEl = document.createElement('button');
+    this.lobbyButtonEl.type = 'button';
+    this.lobbyButtonEl.className = 'hud-utility-btn';
+    this.lobbyButtonEl.dataset.testid = 'lobby-open-btn';
+    this.lobbyButtonEl.addEventListener('pointerdown', (event) => {
+      event.stopPropagation();
+    });
+    this.lobbyButtonEl.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.lobbyButtonEl.blur();
+      handlers.onOpenLobby();
+    });
+
     this.langButtonEl = document.createElement('button');
     this.langButtonEl.type = 'button';
     this.langButtonEl.className = 'hud-utility-btn';
@@ -135,8 +181,12 @@ export class GameHUD {
       handlers.onRestart();
     });
 
-    utilityRow.append(this.langButtonEl, this.restartTopButtonEl);
-    centerCol.append(windPanel, utilityRow);
+    utilityRow.append(
+      this.lobbyButtonEl,
+      this.langButtonEl,
+      this.restartTopButtonEl,
+    );
+    centerCol.append(windPanel, this.modeBadgeEl, utilityRow);
 
     topBar.append(p1Card.cardEl, centerCol, p2Card.cardEl);
 
@@ -196,16 +246,33 @@ export class GameHUD {
     this.element.append(topBar, bottomBar, this.gameOverOverlayEl);
   }
 
-  /** Synchronizes HUD DOM nodes only when underlying state or locale changes. */
-  public update(state: GameState): void {
+  /** Synchronizes HUD DOM nodes only when underlying state, session, or locale changes. */
+  public update(
+    state: GameState,
+    session: GameHudSessionInfo = DEFAULT_LOCAL_SESSION,
+  ): void {
     const lang = useLanguage();
     const locale = lang.getLocale();
     const copy = lang.target();
     const localeChanged = locale !== this.cachedLocale;
+    const sessionKey = [
+      session.mode,
+      session.connectionState,
+      session.localPlayerId ?? '',
+      session.roomCode ?? '',
+      session.matchReady ? 1 : 0,
+      session.rematchRequested ? 1 : 0,
+    ].join('|');
+    const sessionChanged = sessionKey !== this.cachedSessionKey;
 
     if (localeChanged) {
       this.cachedLocale = locale;
       this.applyStaticCopy(state, copy);
+    }
+
+    if (localeChanged || sessionChanged) {
+      this.cachedSessionKey = sessionKey;
+      this.updateSessionControls(session, copy);
     }
 
     if (localeChanged || state.players.p1.hp !== this.cachedP1Hp) {
@@ -244,6 +311,7 @@ export class GameHUD {
     const powerPct = Math.round(state.chargePower * 100);
     const turnUiChanged =
       localeChanged ||
+      sessionChanged ||
       state.activePlayerId !== this.cachedActivePlayer ||
       state.activeTurnBuff !== this.cachedActiveBuff ||
       state.phase !== this.cachedPhase ||
@@ -256,13 +324,13 @@ export class GameHUD {
       this.cachedPhase = state.phase;
       this.cachedWinnerId = state.winnerId;
       this.cachedInventoryKey = inventoryKey;
-      this.updateTurnAndItems(state, copy);
-      this.updateGameOverOverlay(state, copy);
+      this.updateTurnAndItems(state, session, copy);
+      this.updateGameOverOverlay(state, session, copy);
     }
 
     if (turnUiChanged || powerPct !== this.cachedPowerPct) {
       this.cachedPowerPct = powerPct;
-      this.updateFooter(state, powerPct, copy);
+      this.updateFooter(state, session, powerPct, copy);
     }
   }
 
@@ -367,12 +435,11 @@ export class GameHUD {
     this.playerCards.p2.turnTagEl.textContent = copy.hud.activeTurnTag;
 
     this.windLabelEl.textContent = copy.hud.wind;
+    this.lobbyButtonEl.textContent = copy.hud.lobby;
     this.langButtonEl.textContent = copy.hud.switchLanguage;
     this.langButtonEl.setAttribute('aria-label', copy.hud.switchLanguageAria);
-    this.restartTopButtonEl.textContent = copy.hud.restart;
 
     this.gameOverTitleEl.textContent = copy.gameOver.title;
-    this.playAgainButtonEl.textContent = copy.gameOver.playAgain;
 
     const itemDescriptions: Record<ItemType, { name: string; desc: string }> = {
       doubleShot: {
@@ -446,13 +513,68 @@ export class GameHUD {
     this.windBarEl.style.width = `${halfWidthPct}%`;
   }
 
-  private updateTurnAndItems(state: GameState, copy: TranslationSchema): void {
+  private updateSessionControls(
+    session: GameHudSessionInfo,
+    copy: TranslationSchema,
+  ): void {
+    const isOnline = session.mode === 'online';
+    const isConnected = session.connectionState === 'connected';
+    const isDisconnected = session.connectionState === 'disconnected';
+    const isGuest = isOnline && session.localPlayerId === 'p2';
+
+    this.modeBadgeEl.classList.toggle('hud-mode-badge--online', isOnline && !isDisconnected);
+    this.modeBadgeEl.classList.toggle('hud-mode-badge--disconnected', isDisconnected);
+
+    if (!isOnline) {
+      this.modeBadgeEl.textContent = copy.hud.modeLocalBadge;
+    } else if (isDisconnected) {
+      this.modeBadgeEl.textContent = copy.hud.modeDisconnectedBadge;
+    } else if (session.connectionState === 'waiting' && session.roomCode) {
+      this.modeBadgeEl.textContent = formatMessage(copy.hud.modeWaitingBadgeTemplate, {
+        code: session.roomCode,
+      });
+    } else if (session.connectionState === 'connecting' || !isConnected) {
+      this.modeBadgeEl.textContent = copy.hud.modeConnectingBadge;
+    } else if (session.localPlayerId === 'p1') {
+      this.modeBadgeEl.textContent = formatMessage(copy.hud.modeOnlineHostBadgeTemplate, {
+        code: session.roomCode ?? '',
+      });
+    } else {
+      this.modeBadgeEl.textContent = formatMessage(copy.hud.modeOnlineGuestBadgeTemplate, {
+        code: session.roomCode ?? '',
+      });
+    }
+
+    const canRestartOnline = !isOnline || (isConnected && session.matchReady);
+    this.restartTopButtonEl.disabled = !canRestartOnline || (isGuest && session.rematchRequested);
+    this.playAgainButtonEl.disabled = !canRestartOnline || (isGuest && session.rematchRequested);
+
+    if (isGuest) {
+      const label = session.rematchRequested ? copy.hud.rematchSent : copy.hud.requestRematch;
+      this.restartTopButtonEl.textContent = label;
+      this.playAgainButtonEl.textContent = label;
+    } else {
+      this.restartTopButtonEl.textContent = copy.hud.restart;
+      this.playAgainButtonEl.textContent = copy.gameOver.playAgain;
+    }
+  }
+
+  private updateTurnAndItems(
+    state: GameState,
+    session: GameHudSessionInfo,
+    copy: TranslationSchema,
+  ): void {
     const isMatchActive = state.phase !== 'game_over';
 
     for (const playerId of ['p1', 'p2'] as const) {
       const card = this.playerCards[playerId];
       const player = state.players[playerId];
       const isActive = isMatchActive && state.activePlayerId === playerId;
+      const isLocalPlayerAllowed =
+        session.mode === 'local' ||
+        (session.connectionState === 'connected' &&
+          session.matchReady &&
+          session.localPlayerId === playerId);
 
       card.cardEl.classList.toggle('hud-player-card--active', isActive);
       card.turnTagEl.hidden = !isActive;
@@ -461,7 +583,7 @@ export class GameHUD {
         const refs = card.itemButtons[itemType];
         const count = player.inventory[itemType];
         const isArmed = isActive && state.activeTurnBuff === itemType;
-        const usable = canUseItem(state, playerId, itemType);
+        const usable = isLocalPlayerAllowed && canUseItem(state, playerId, itemType);
 
         refs.buttonEl.disabled = !usable;
         refs.buttonEl.classList.toggle('hud-item-btn--active', isArmed);
@@ -475,13 +597,46 @@ export class GameHUD {
     }
   }
 
-  private updateFooter(state: GameState, powerPct: number, copy: TranslationSchema): void {
+  private updateFooter(
+    state: GameState,
+    session: GameHudSessionInfo,
+    powerPct: number,
+    copy: TranslationSchema,
+  ): void {
     if (state.phase === 'game_over') {
       this.hintPillEl.hidden = true;
       return;
     }
 
     this.hintPillEl.hidden = false;
+
+    if (session.mode === 'online') {
+      if (session.connectionState === 'disconnected') {
+        this.hintPillEl.textContent = copy.hud.disconnectedHint;
+        return;
+      }
+      if (session.connectionState !== 'connected' || !session.matchReady) {
+        this.hintPillEl.textContent = copy.hud.syncingMatchHint;
+        return;
+      }
+      if (state.activePlayerId !== session.localPlayerId) {
+        const opponentName = copy.players[state.players[state.activePlayerId].nameKey];
+        if (state.phase === 'charging') {
+          this.hintPillEl.textContent = formatMessage(copy.hud.opponentChargingTemplate, {
+            player: opponentName,
+          });
+          return;
+        }
+        if (state.phase === 'flying') {
+          this.hintPillEl.textContent = copy.hud.flyingHint;
+          return;
+        }
+        this.hintPillEl.textContent = formatMessage(copy.hud.waitingOpponentTurnTemplate, {
+          player: opponentName,
+        });
+        return;
+      }
+    }
 
     if (state.phase === 'charging') {
       this.hintPillEl.textContent = formatMessage(copy.hud.powerReadoutTemplate, {
@@ -519,7 +674,11 @@ export class GameHUD {
     });
   }
 
-  private updateGameOverOverlay(state: GameState, copy: TranslationSchema): void {
+  private updateGameOverOverlay(
+    state: GameState,
+    session: GameHudSessionInfo,
+    copy: TranslationSchema,
+  ): void {
     const isGameOver = state.phase === 'game_over' && state.winnerId !== null;
     this.gameOverOverlayEl.hidden = !isGameOver;
 
@@ -538,5 +697,8 @@ export class GameHUD {
       hp: winner.hp,
       maxHp: winner.maxHp,
     });
+    if (session.mode === 'online' && session.connectionState !== 'connected') {
+      this.playAgainButtonEl.disabled = true;
+    }
   }
 }
