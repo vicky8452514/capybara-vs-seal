@@ -48,6 +48,10 @@ export interface TranslationSchema {
     readonly rematchSent: string;
     readonly switchLanguage: string;
     readonly switchLanguageAria: string;
+    readonly soundOn: string;
+    readonly soundOff: string;
+    readonly muteSoundAria: string;
+    readonly unmuteSoundAria: string;
   };
   readonly lobby: {
     readonly title: string;
@@ -109,8 +113,12 @@ export interface TranslationSchema {
     readonly used: string;
   };
   readonly feedback: {
+    readonly headHitTemplate: string;
+    readonly powerHeadHitTemplate: string;
     readonly hitTemplate: string;
     readonly powerHitTemplate: string;
+    readonly limbHitTemplate: string;
+    readonly powerLimbHitTemplate: string;
     readonly blocked: string;
     readonly missed: string;
     readonly healedTemplate: string;
@@ -171,6 +179,10 @@ export const zhTW: TranslationSchema = {
     rematchSent: '已送出再戰請求…',
     switchLanguage: 'English',
     switchLanguageAria: '切換介面語言為英文',
+    soundOn: '🔊',
+    soundOff: '🔇',
+    muteSoundAria: '關閉遊戲音效',
+    unmuteSoundAria: '開啟遊戲音效',
   },
   lobby: {
     title: '選擇對戰模式',
@@ -232,8 +244,12 @@ export const zhTW: TranslationSchema = {
     used: '已用',
   },
   feedback: {
-    hitTemplate: '命中！-{amount}',
+    headHitTemplate: '命中頭部！-{amount}',
+    powerHeadHitTemplate: '強力爆頭！-{amount}',
+    hitTemplate: '命中身體！-{amount}',
     powerHitTemplate: '強力命中！-{amount}',
+    limbHitTemplate: '擦邊命中！-{amount}',
+    powerLimbHitTemplate: '強力擦邊！-{amount}',
     blocked: '撞到障礙物！',
     missed: '落空！',
     healedTemplate: '回復血量 +{amount}',

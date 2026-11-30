@@ -5,12 +5,27 @@ export type FacingDirection = 1 | -1;
 export type WeaponId = 'orange' | 'fish';
 export type BuffItemType = 'doubleShot' | 'powerAttack';
 export type ItemType = BuffItemType | 'heal';
+export type HitZoneKind = 'head' | 'body' | 'limb';
+export type SoundEffectId =
+  | 'throw'
+  | 'hit'
+  | 'powerHit'
+  | 'blocked'
+  | 'heal'
+  | 'wind'
+  | 'victory';
 
 export interface RectBounds {
   readonly x: number;
   readonly y: number;
   readonly width: number;
   readonly height: number;
+}
+
+export interface CharacterHitZones {
+  readonly head: RectBounds;
+  readonly body: RectBounds;
+  readonly limb: RectBounds;
 }
 
 export interface Point2D {
@@ -62,6 +77,7 @@ export interface CharacterConfig {
   readonly facing: FacingDirection;
   readonly maxHp: number;
   readonly hitbox: RectBounds;
+  readonly hitZones: CharacterHitZones;
   readonly muzzleOffset: Point2D;
   readonly heldWeaponOffset: Point2D;
   readonly visual: CharacterVisualConfig;
@@ -76,6 +92,13 @@ const ASSET_URLS = {
   fish: new URL('../assets/weapons/fish.png', import.meta.url).href,
   sandcastle: new URL('../assets/backgrounds/sandcastle.png', import.meta.url).href,
   arena: new URL('../assets/backgrounds/arena.webp', import.meta.url).href,
+  sfxThrow: new URL('../assets/audio/throw.wav', import.meta.url).href,
+  sfxHit: new URL('../assets/audio/hit.wav', import.meta.url).href,
+  sfxPowerHit: new URL('../assets/audio/power_hit.wav', import.meta.url).href,
+  sfxBlocked: new URL('../assets/audio/blocked.wav', import.meta.url).href,
+  sfxHeal: new URL('../assets/audio/heal.wav', import.meta.url).href,
+  sfxWind: new URL('../assets/audio/wind.wav', import.meta.url).href,
+  sfxVictory: new URL('../assets/audio/victory.wav', import.meta.url).href,
 } as const;
 
 const CHARACTER_SHEET = { columns: 4, rows: 2, frameWidth: 256, frameHeight: 256 } as const;
@@ -118,7 +141,13 @@ export const GAME_CONFIG = {
   },
   weapon: {
     radius: 14,
-    baseDamage: 25,
+    // Body base damage; head (30) and rear/tail limb (15) override via zoneDamage.
+    baseDamage: 20,
+    zoneDamage: {
+      head: 30,
+      body: 20,
+      limb: 15,
+    } satisfies Record<HitZoneKind, number>,
     trailMaxPoints: 28,
     powerAuraColor: 'rgba(251, 146, 60, 0.5)',
     powerAuraCoreColor: 'rgba(254, 240, 138, 0.85)',
@@ -209,9 +238,17 @@ export const GAME_CONFIG = {
       weaponId: 'orange',
       facing: 1,
       maxHp: 100,
-      hitbox: { x: 170, y: 530, width: 80, height: 80 },
-      muzzleOffset: { x: 76, y: 20 },
-      heldWeaponOffset: { x: 88, y: 72 },
+      hitbox: { x: 158, y: 524, width: 104, height: 86 },
+      hitZones: {
+        // Red zone: head & snout (30 base dmg, 48 with Power Attack).
+        head: { x: 218, y: 522, width: 45, height: 48 },
+        // Core body & front legs (20 base dmg, 32 with Power Attack).
+        body: { x: 184, y: 540, width: 58, height: 70 },
+        // Blue zone: rear hindquarters (15 base dmg, 24 with Power Attack).
+        limb: { x: 156, y: 540, width: 28, height: 70 },
+      },
+      muzzleOffset: { x: 88, y: 26 },
+      heldWeaponOffset: { x: 100, y: 78 },
       visual: {
         primaryColor: '#8d5b3c',
         secondaryColor: '#c89b6e',
@@ -232,9 +269,17 @@ export const GAME_CONFIG = {
       weaponId: 'fish',
       facing: -1,
       maxHp: 100,
-      hitbox: { x: 1030, y: 530, width: 80, height: 80 },
-      muzzleOffset: { x: 4, y: 20 },
-      heldWeaponOffset: { x: -38, y: 76 },
+      hitbox: { x: 1002, y: 548, width: 136, height: 62 },
+      hitZones: {
+        // Red zone: round head (30 base dmg, 48 with Power Attack).
+        head: { x: 1002, y: 547, width: 44, height: 48 },
+        // Core torso & flippers (20 base dmg, 32 with Power Attack).
+        body: { x: 1046, y: 560, width: 58, height: 50 },
+        // Blue zone: tail fluke (15 base dmg, 24 with Power Attack).
+        limb: { x: 1104, y: 576, width: 36, height: 34 },
+      },
+      muzzleOffset: { x: 32, y: 2 },
+      heldWeaponOffset: { x: -10, y: 58 },
       visual: {
         primaryColor: '#e6edf3',
         secondaryColor: '#c5d1dc',
@@ -276,5 +321,19 @@ export const GAME_CONFIG = {
       { urls: 'stun:stun.l.google.com:19302' },
       { urls: 'stun:stun1.l.google.com:19302' },
     ],
+  },
+  audio: {
+    storageKey: 'capy_seal_muted',
+    masterVolume: 0.72,
+    windTriggerMinLevel: 2,
+    effects: {
+      throw: { url: ASSET_URLS.sfxThrow, volume: 0.78 },
+      hit: { url: ASSET_URLS.sfxHit, volume: 0.88 },
+      powerHit: { url: ASSET_URLS.sfxPowerHit, volume: 0.96 },
+      blocked: { url: ASSET_URLS.sfxBlocked, volume: 0.72 },
+      heal: { url: ASSET_URLS.sfxHeal, volume: 0.82 },
+      wind: { url: ASSET_URLS.sfxWind, volume: 0.65 },
+      victory: { url: ASSET_URLS.sfxVictory, volume: 0.88 },
+    } satisfies Record<SoundEffectId, { readonly url: string; readonly volume: number }>,
   },
 } as const;

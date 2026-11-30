@@ -10,7 +10,7 @@ import type {
   SpriteSheetConfig,
   WeaponId,
 } from '../config/gameConfig.ts';
-import type { ActiveProjectile, GameState, PlayerState } from '../core/gameState.ts';
+import type { ActiveProjectile, FeedbackState, GameState, PlayerState } from '../core/gameState.ts';
 import { formatMessage, useLanguage } from '../i18n/useLanguage.ts';
 
 export interface GameCanvasHandlers {
@@ -23,6 +23,18 @@ interface CachedImage {
   readonly image: HTMLImageElement;
   loaded: boolean;
   failed: boolean;
+}
+
+interface VisualParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  color: string;
+  lifeSec: number;
+  maxLifeSec: number;
+  gravity: number;
 }
 
 export class GameCanvas {
@@ -38,12 +50,18 @@ export class GameCanvas {
   // Pure visual animation timers decoupled from deterministic gameplay state.
   private elapsedSec = 0;
   private lastObservedShotCount = 0;
+  private lastObservedPendingShots = 0;
+  private lastObservedFeedback: FeedbackState | null = null;
   private readonly lastObservedHp: Record<PlayerId, number> = {
     p1: GAME_CONFIG.players.p1.maxHp,
     p2: GAME_CONFIG.players.p2.maxHp,
   };
   private readonly throwAnimSec: Record<PlayerId, number> = { p1: 0, p2: 0 };
   private readonly hurtAnimSec: Record<PlayerId, number> = { p1: 0, p2: 0 };
+  private shakeRemainingSec = 0;
+  private shakeDurationSec = 0.2;
+  private shakeMagnitude = 0;
+  private particles: VisualParticle[] = [];
 
   constructor(handlers: GameCanvasHandlers) {
     this.handlers = handlers;
@@ -83,7 +101,18 @@ export class GameCanvas {
     const isDoubleArmed = isHoldingWeapon && state.activeTurnBuff === 'doubleShot';
 
     ctx.clearRect(0, 0, width, height);
+
+    ctx.save();
+    if (this.shakeRemainingSec > 0 && this.shakeMagnitude > 0) {
+      const progress = this.shakeRemainingSec / Math.max(0.01, this.shakeDurationSec);
+      const amp = this.shakeMagnitude * progress;
+      const offsetX = Math.sin(this.elapsedSec * 92) * amp;
+      const offsetY = Math.cos(this.elapsedSec * 116) * amp * 0.7;
+      ctx.translate(offsetX, offsetY);
+    }
+
     this.drawBackdrop(ctx);
+    this.drawWindStreaks(ctx, state.windLevel);
     this.drawObstacle(ctx, state);
 
     this.drawPlayer(
@@ -104,7 +133,7 @@ export class GameCanvas {
     );
 
     if (isMatchActive) {
-      this.drawLaunchDirectionNotch(ctx, activePlayer);
+      this.drawLaunchDirectionNotch(ctx, activePlayer, state.phase === 'charging');
 
       if (state.phase === 'idle') {
         this.drawTurnIndicator(ctx, activePlayer);
@@ -118,6 +147,12 @@ export class GameCanvas {
     if (state.projectiles.length > 0) {
       this.drawProjectiles(ctx, state.projectiles);
     }
+
+    if (this.particles.length > 0) {
+      this.drawParticles(ctx);
+    }
+
+    ctx.restore();
 
     if (state.lastFeedback) {
       this.drawFeedback(ctx, state);
@@ -167,6 +202,10 @@ export class GameCanvas {
       this.throwAnimSec[id] = Math.max(0, this.throwAnimSec[id] - safeDt);
       this.hurtAnimSec[id] = Math.max(0, this.hurtAnimSec[id] - safeDt);
     }
+    this.shakeRemainingSec = Math.max(0, this.shakeRemainingSec - safeDt);
+    this.stepParticles(safeDt);
+
+    const currentPendingShots = state.pendingVolley?.remainingShots ?? 0;
 
     // Reset transient animation timers on match restart.
     if (state.shotCount < this.lastObservedShotCount) {
@@ -174,11 +213,28 @@ export class GameCanvas {
       this.throwAnimSec.p2 = 0;
       this.hurtAnimSec.p1 = 0;
       this.hurtAnimSec.p2 = 0;
+      this.shakeRemainingSec = 0;
+      this.particles = [];
     } else if (state.shotCount > this.lastObservedShotCount) {
+      this.throwAnimSec[state.activePlayerId] =
+        GAME_CONFIG.characterAnimations.throw.durationSec ?? 0.35;
+    } else if (
+      currentPendingShots < this.lastObservedPendingShots &&
+      state.projectiles.length > 0
+    ) {
+      // Re-trigger throw pose when Double Shot spawns its follow-up projectile.
       this.throwAnimSec[state.activePlayerId] =
         GAME_CONFIG.characterAnimations.throw.durationSec ?? 0.35;
     }
     this.lastObservedShotCount = state.shotCount;
+    this.lastObservedPendingShots = currentPendingShots;
+
+    if (state.lastFeedback !== this.lastObservedFeedback) {
+      this.lastObservedFeedback = state.lastFeedback;
+      if (state.lastFeedback) {
+        this.spawnFeedbackVisuals(state.lastFeedback);
+      }
+    }
 
     for (const id of ['p1', 'p2'] as const) {
       const currentHp = state.players[id].hp;
@@ -187,6 +243,152 @@ export class GameCanvas {
       }
       this.lastObservedHp[id] = currentHp;
     }
+  }
+
+  private spawnFeedbackVisuals(feedback: FeedbackState): void {
+    const point = feedback.impactPoint;
+    if (!point) {
+      return;
+    }
+
+    if (feedback.outcome === 'hit_target') {
+      const isCrit = feedback.hitZone === 'head' || feedback.isPowerShot;
+      this.shakeMagnitude = isCrit ? 5.5 : feedback.hitZone === 'limb' ? 2.0 : 3.2;
+      this.shakeDurationSec = isCrit ? 0.24 : 0.16;
+      this.shakeRemainingSec = this.shakeDurationSec;
+
+      const count = isCrit ? 18 : 12;
+      const palette =
+        feedback.hitZone === 'head'
+          ? ['#ef4444', '#fbbf24', '#fef08a']
+          : feedback.hitZone === 'limb'
+            ? ['#38bdf8', '#bae6fd', '#fbbf24']
+            : ['#fb923c', '#facc15', '#ffffff'];
+
+      for (let i = 0; i < count; i += 1) {
+        const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.35;
+        const speed = 75 + Math.random() * (isCrit ? 165 : 115);
+        const life = 0.32 + Math.random() * 0.28;
+        this.particles.push({
+          x: point.x,
+          y: point.y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 45,
+          radius: 2.5 + Math.random() * (isCrit ? 3.5 : 2.5),
+          color: palette[i % palette.length],
+          lifeSec: life,
+          maxLifeSec: life,
+          gravity: 340,
+        });
+      }
+      return;
+    }
+
+    if (feedback.outcome === 'healed') {
+      const palette = ['#34d399', '#6ee7b7', '#d1fae5'];
+      for (let i = 0; i < 14; i += 1) {
+        const life = 0.55 + Math.random() * 0.35;
+        this.particles.push({
+          x: point.x + (Math.random() - 0.5) * 64,
+          y: point.y + 42 + (Math.random() - 0.5) * 24,
+          vx: (Math.random() - 0.5) * 26,
+          vy: -(48 + Math.random() * 56),
+          radius: 2.5 + Math.random() * 2.5,
+          color: palette[i % palette.length],
+          lifeSec: life,
+          maxLifeSec: life,
+          gravity: -25,
+        });
+      }
+      return;
+    }
+
+    if (feedback.outcome === 'hit_obstacle' || feedback.outcome === 'hit_ground') {
+      const palette = ['#f3d59b', '#e2b96f', '#c99a52'];
+      for (let i = 0; i < 9; i += 1) {
+        const angle = -Math.PI * (0.15 + Math.random() * 0.7);
+        const speed = 45 + Math.random() * 85;
+        const life = 0.28 + Math.random() * 0.22;
+        this.particles.push({
+          x: point.x,
+          y: point.y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          radius: 2.5 + Math.random() * 2.8,
+          color: palette[i % palette.length],
+          lifeSec: life,
+          maxLifeSec: life,
+          gravity: 260,
+        });
+      }
+    }
+  }
+
+  private stepParticles(dt: number): void {
+    if (this.particles.length === 0 || dt <= 0) {
+      return;
+    }
+    const next: VisualParticle[] = [];
+    for (const p of this.particles) {
+      p.lifeSec -= dt;
+      if (p.lifeSec <= 0) {
+        continue;
+      }
+      p.vy += p.gravity * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      next.push(p);
+    }
+    this.particles = next;
+  }
+
+  private drawParticles(ctx: CanvasRenderingContext2D): void {
+    ctx.save();
+    for (const p of this.particles) {
+      const ratio = Math.max(0, p.lifeSec / p.maxLifeSec);
+      ctx.globalAlpha = ratio * 0.92;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.radius * (0.45 + 0.55 * ratio), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawWindStreaks(ctx: CanvasRenderingContext2D, windLevel: number): void {
+    const absWind = Math.abs(windLevel);
+    if (absWind === 0) {
+      return;
+    }
+
+    const { width } = GAME_CONFIG.canvas;
+    const dir = windLevel > 0 ? 1 : -1;
+    const count = Math.min(9, 2 + Math.ceil(absWind * 0.7));
+    const speed = (65 + absWind * 28) * dir;
+    const span = width + 220;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < count; i += 1) {
+      const length = 36 + (i % 3) * 18 + absWind * 3;
+      const rawX = (i * 197 + this.elapsedSec * speed) % span;
+      const x = ((rawX + span) % span) - 110;
+      const y = 112 + ((i * 53) % 190) + Math.sin(this.elapsedSec * 2 + i) * 5;
+      const alpha = 0.1 + (absWind / 10) * 0.18;
+
+      const grad = ctx.createLinearGradient(x, y, x + length * dir, y);
+      grad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+      grad.addColorStop(0.5, `rgba(255, 255, 255, ${alpha.toFixed(3)})`);
+      grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.strokeStyle = grad;
+
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + length * dir, y);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   private resolveCharacterClip(state: GameState, player: PlayerState): CharacterClipName {
@@ -761,22 +963,27 @@ export class GameCanvas {
     ctx.restore();
   }
 
-  private drawLaunchDirectionNotch(ctx: CanvasRenderingContext2D, player: PlayerState): void {
+  private drawLaunchDirectionNotch(
+    ctx: CanvasRenderingContext2D,
+    player: PlayerState,
+    isCharging: boolean,
+  ): void {
     const rad = (GAME_CONFIG.physics.fixedLaunchAngleDeg * Math.PI) / 180;
-    const length = 26;
-    const startX = player.muzzle.x + player.facing * 14;
-    const startY = player.muzzle.y - 12;
-    const endX = startX + player.facing * Math.cos(rad) * length;
-    const endY = startY - Math.sin(rad) * length;
+    const dx = player.facing * Math.cos(rad);
+    const dy = -Math.sin(rad);
+    const startX = player.muzzle.x + player.facing * 12;
+    const startY = player.muzzle.y - 10;
 
     ctx.save();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
-    ctx.lineWidth = 3;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(startX, startY);
-    ctx.lineTo(endX, endY);
-    ctx.stroke();
+    for (let i = 0; i < 3; i += 1) {
+      const dist = i * 14;
+      const alpha = (isCharging ? 0.94 : 0.72) * (1 - i * 0.22);
+      const radius = (isCharging ? 3.8 : 3.0) - i * 0.55;
+      ctx.fillStyle = `rgba(255, 255, 255, ${alpha.toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(startX + dx * dist, startY + dy * dist, radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.restore();
   }
 
@@ -788,8 +995,14 @@ export class GameCanvas {
     const hudCopy = useLanguage().target().hud;
 
     ctx.save();
-    ctx.fillStyle = 'rgba(19, 24, 32, 0.84)';
+    ctx.fillStyle = 'rgba(19, 24, 32, 0.86)';
     this.fillRoundedRect(ctx, barX - 3, barY - 3, barWidth + 6, barHeight + 6, 8);
+    if (power >= 0.85) {
+      const pulse = 0.55 + 0.45 * Math.sin(this.elapsedSec * 16);
+      ctx.strokeStyle = `rgba(251, 146, 60, ${pulse.toFixed(2)})`;
+      ctx.lineWidth = 2;
+      this.strokeRoundedRect(ctx, barX - 4, barY - 4, barWidth + 8, barHeight + 8, 9);
+    }
 
     const fillGradient = ctx.createLinearGradient(barX, 0, barX + barWidth, 0);
     fillGradient.addColorStop(0, '#4ade80');
@@ -1038,9 +1251,30 @@ export class GameCanvas {
     let badgeBg: string;
 
     if (feedback.outcome === 'hit_target') {
-      const template = feedback.isPowerShot ? copy.powerHitTemplate : copy.hitTemplate;
-      message = formatMessage(template, { amount: feedback.amount ?? 0 });
-      badgeBg = feedback.isPowerShot ? 'rgba(234, 88, 12, 0.94)' : 'rgba(22, 163, 74, 0.92)';
+      const amount = feedback.amount ?? 0;
+      if (feedback.hitZone === 'head') {
+        const template = feedback.isPowerShot
+          ? copy.powerHeadHitTemplate
+          : copy.headHitTemplate;
+        message = formatMessage(template, { amount });
+        badgeBg = feedback.isPowerShot
+          ? 'rgba(185, 28, 28, 0.96)'
+          : 'rgba(220, 38, 38, 0.94)';
+      } else if (feedback.hitZone === 'limb') {
+        const template = feedback.isPowerShot
+          ? copy.powerLimbHitTemplate
+          : copy.limbHitTemplate;
+        message = formatMessage(template, { amount });
+        badgeBg = feedback.isPowerShot
+          ? 'rgba(234, 88, 12, 0.94)'
+          : 'rgba(2, 132, 199, 0.92)';
+      } else {
+        const template = feedback.isPowerShot ? copy.powerHitTemplate : copy.hitTemplate;
+        message = formatMessage(template, { amount });
+        badgeBg = feedback.isPowerShot
+          ? 'rgba(234, 88, 12, 0.94)'
+          : 'rgba(22, 163, 74, 0.92)';
+      }
     } else if (feedback.outcome === 'healed') {
       message = formatMessage(copy.healedTemplate, { amount: feedback.amount ?? 0 });
       badgeBg = 'rgba(13, 148, 136, 0.94)';

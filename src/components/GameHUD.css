@@ -244,7 +244,7 @@
   flex-direction: column;
   align-items: center;
   gap: 3px;
-  max-width: clamp(168px, 21vw, 240px);
+  max-width: clamp(192px, 23vw, 272px);
 }
 
 .hud-wind-panel {
@@ -374,6 +374,15 @@
 .hud-utility-btn--restart:hover:not(:disabled) {
   border-color: #fb923c;
   color: #fed7aa;
+}
+
+.hud-utility-btn--sound {
+  padding: clamp(2px, 0.35%, 3px) clamp(5px, 0.65vw, 8px);
+}
+
+.hud-utility-btn--muted {
+  border-color: rgba(148, 163, 184, 0.38);
+  color: #94a3b8;
 }
 
 .game-hud-bottom {

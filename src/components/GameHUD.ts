@@ -14,6 +14,7 @@ export interface GameHUDHandlers {
   readonly onRestart: () => void;
   readonly onToggleLanguage: () => void;
   readonly onOpenLobby: () => void;
+  readonly onToggleMute: () => void;
 }
 
 export type SessionConnectionState =
@@ -34,6 +35,7 @@ export interface GameHudSessionInfo {
   readonly roomCode: string | null;
   readonly matchReady: boolean;
   readonly rematchRequested: boolean;
+  readonly muted: boolean;
 }
 
 const DEFAULT_LOCAL_SESSION: GameHudSessionInfo = {
@@ -45,6 +47,7 @@ const DEFAULT_LOCAL_SESSION: GameHudSessionInfo = {
   roomCode: null,
   matchReady: true,
   rematchRequested: false,
+  muted: false,
 };
 
 interface ItemButtonRefs {
@@ -75,6 +78,7 @@ export class GameHUD {
   private readonly modeBadgeEl: HTMLSpanElement;
   private readonly lobbyButtonEl: HTMLButtonElement;
   private readonly langButtonEl: HTMLButtonElement;
+  private readonly soundButtonEl: HTMLButtonElement;
   private readonly restartTopButtonEl: HTMLButtonElement;
 
   private readonly hintPillEl: HTMLDivElement;
@@ -174,6 +178,19 @@ export class GameHUD {
       handlers.onToggleLanguage();
     });
 
+    this.soundButtonEl = document.createElement('button');
+    this.soundButtonEl.type = 'button';
+    this.soundButtonEl.className = 'hud-utility-btn hud-utility-btn--sound';
+    this.soundButtonEl.dataset.testid = 'sound-toggle-btn';
+    this.soundButtonEl.addEventListener('pointerdown', (event) => {
+      event.stopPropagation();
+    });
+    this.soundButtonEl.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.soundButtonEl.blur();
+      handlers.onToggleMute();
+    });
+
     this.restartTopButtonEl = document.createElement('button');
     this.restartTopButtonEl.type = 'button';
     this.restartTopButtonEl.className = 'hud-utility-btn hud-utility-btn--restart';
@@ -190,6 +207,7 @@ export class GameHUD {
     utilityRow.append(
       this.lobbyButtonEl,
       this.langButtonEl,
+      this.soundButtonEl,
       this.restartTopButtonEl,
     );
     centerCol.append(windPanel, this.modeBadgeEl, utilityRow);
@@ -270,6 +288,7 @@ export class GameHUD {
       session.roomCode ?? '',
       session.matchReady ? 1 : 0,
       session.rematchRequested ? 1 : 0,
+      session.muted ? 1 : 0,
     ].join('|');
     const sessionChanged = sessionKey !== this.cachedSessionKey;
 
@@ -568,6 +587,13 @@ export class GameHUD {
     const canRestartOnline = !isOnline || (isConnected && session.matchReady);
     this.restartTopButtonEl.disabled = !canRestartOnline || (isGuest && session.rematchRequested);
     this.playAgainButtonEl.disabled = !canRestartOnline || (isGuest && session.rematchRequested);
+
+    this.soundButtonEl.textContent = session.muted ? copy.hud.soundOff : copy.hud.soundOn;
+    const soundAria = session.muted ? copy.hud.unmuteSoundAria : copy.hud.muteSoundAria;
+    this.soundButtonEl.setAttribute('aria-label', soundAria);
+    this.soundButtonEl.setAttribute('aria-pressed', String(session.muted));
+    this.soundButtonEl.title = soundAria;
+    this.soundButtonEl.classList.toggle('hud-utility-btn--muted', session.muted);
 
     if (isGuest) {
       const label = session.rematchRequested ? copy.hud.rematchSent : copy.hud.requestRematch;

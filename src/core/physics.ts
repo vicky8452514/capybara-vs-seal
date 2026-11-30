@@ -1,7 +1,13 @@
 // Pure DOM-free physics formulas: launch kinematics, wind, and collision detection.
 
 import { GAME_CONFIG } from '../config/gameConfig.ts';
-import type { FacingDirection, Point2D, RectBounds } from '../config/gameConfig.ts';
+import type {
+  CharacterHitZones,
+  FacingDirection,
+  HitZoneKind,
+  Point2D,
+  RectBounds,
+} from '../config/gameConfig.ts';
 
 export interface Velocity2D {
   readonly vx: number;
@@ -24,6 +30,7 @@ export interface WorldCollisionBounds {
   readonly groundY: number;
   readonly obstacle: RectBounds;
   readonly target: RectBounds;
+  readonly targetZones?: CharacterHitZones;
 }
 
 export type ShotOutcome =
@@ -37,6 +44,7 @@ export interface StepEvaluationResult {
   readonly projectile: ProjectilePhysicsState;
   readonly outcome: ShotOutcome;
   readonly impactPoint: Point2D | null;
+  readonly hitZone: HitZoneKind | null;
 }
 
 /** Clamps a numeric value to the inclusive [min, max] range. */
@@ -116,6 +124,35 @@ export function checkCircleRectCollision(circle: CircleBody, rect: RectBounds): 
 }
 
 /**
+ * Evaluates which anatomical zone a projectile strikes (head > body > limb priority).
+ * Falls back to single-box body collision when targetZones is omitted.
+ */
+export function detectHitZone(
+  circle: CircleBody,
+  target: RectBounds,
+  targetZones?: CharacterHitZones,
+): HitZoneKind | null {
+  if (!targetZones) {
+    return checkCircleRectCollision(circle, target) ? 'body' : null;
+  }
+  if (checkCircleRectCollision(circle, targetZones.head)) {
+    return 'head';
+  }
+  if (checkCircleRectCollision(circle, targetZones.body)) {
+    return 'body';
+  }
+  if (checkCircleRectCollision(circle, targetZones.limb)) {
+    return 'limb';
+  }
+  return null;
+}
+
+/** Computes rounded integer damage for a struck zone scaled by any item multiplier. */
+export function calculateZoneDamage(hitZone: HitZoneKind, damageMultiplier = 1): number {
+  return Math.round(GAME_CONFIG.weapon.zoneDamage[hitZone] * damageMultiplier);
+}
+
+/**
  * Steps a flying projectile forward with fine sub-stepping to prevent tunneling
  * through thin obstacles or targets at high speeds.
  */
@@ -128,7 +165,7 @@ export function evaluateShotStep(
   subStepSec: number = GAME_CONFIG.physics.subStepSec,
 ): StepEvaluationResult {
   if (dt <= 0) {
-    return { projectile, outcome: 'flying', impactPoint: null };
+    return { projectile, outcome: 'flying', impactPoint: null, hitZone: null };
   }
 
   const safeSubStep = Math.max(subStepSec, 1 / 1000);
@@ -144,14 +181,17 @@ export function evaluateShotStep(
         projectile: current,
         outcome: 'hit_obstacle',
         impactPoint: { x: current.x, y: current.y },
+        hitZone: null,
       };
     }
 
-    if (checkCircleRectCollision(current, world.target)) {
+    const hitZone = detectHitZone(current, world.target, world.targetZones);
+    if (hitZone !== null) {
       return {
         projectile: current,
         outcome: 'hit_target',
         impactPoint: { x: current.x, y: current.y },
+        hitZone,
       };
     }
 
@@ -160,6 +200,7 @@ export function evaluateShotStep(
         projectile: current,
         outcome: 'hit_ground',
         impactPoint: { x: current.x, y: world.groundY - current.radius },
+        hitZone: null,
       };
     }
 
@@ -168,6 +209,7 @@ export function evaluateShotStep(
         projectile: current,
         outcome: 'out_of_bounds',
         impactPoint: null,
+        hitZone: null,
       };
     }
   }
@@ -176,5 +218,6 @@ export function evaluateShotStep(
     projectile: current,
     outcome: 'flying',
     impactPoint: null,
+    hitZone: null,
   };
 }

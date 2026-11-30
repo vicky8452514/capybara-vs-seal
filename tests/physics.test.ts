@@ -8,13 +8,20 @@ import { fileURLToPath } from 'node:url';
 import { GAME_CONFIG } from '../src/config/gameConfig.ts';
 import {
   calculateLaunchVelocity,
+  calculateZoneDamage,
   checkCircleRectCollision,
+  detectHitZone,
   evaluateShotStep,
   generateRandomWind,
   stepProjectileMotion,
   windLevelToAcceleration,
 } from '../src/core/physics.ts';
 import type { ShotOutcome } from '../src/core/physics.ts';
+import {
+  AudioManager,
+  collectAudioCuesFromTransition,
+  createAudioObserverSnapshot,
+} from '../src/core/audio.ts';
 import type { GameState } from '../src/core/gameState.ts';
 import {
   AiTurnController,
@@ -239,15 +246,16 @@ describe('2-player turn switching & full-round wind cycle', () => {
     assert.equal(state.roundNumber, 1);
     assert.equal(state.windLevel, 0);
 
-    // P2 fires sweet-spot leftward fish shot and hits P1; round advances and wind refreshes.
+    // P2 fires leftward fish shot into P1 head; round advances and wind refreshes.
     assert.equal(startCharge(state), true);
-    updateCharge(state, 0.58 / GAME_CONFIG.physics.chargeRatePerSecond);
+    updateCharge(state, 0.56 / GAME_CONFIG.physics.chargeRatePerSecond);
     assert.equal(releaseCharge(state), true);
     assert.equal(state.projectiles[0]?.weaponId, 'fish');
     const p2Result = simulateTurnUntilResolved(state, () => 0.85);
 
     assert.deepEqual(p2Result.outcomes, ['hit_target']);
-    assert.equal(state.players.p1.hp, GAME_CONFIG.players.p1.maxHp - GAME_CONFIG.weapon.baseDamage);
+    assert.equal(state.lastFeedback?.hitZone, 'head');
+    assert.equal(state.players.p1.hp, GAME_CONFIG.players.p1.maxHp - GAME_CONFIG.weapon.zoneDamage.head);
     assert.equal(state.activePlayerId, 'p1');
     assert.equal(state.roundNumber, 2);
     assert.notEqual(state.windLevel, 0);
@@ -289,18 +297,20 @@ describe('Item system (Power Attack, Double Shot, Heal)', () => {
     // Opponent cannot activate items off-turn.
     assert.equal(canUseItem(state, 'p2', 'powerAttack'), false);
 
-    // Releasing consumes Power Attack stock and deals 1.6x damage (40).
+    // Releasing consumes Power Attack stock and scales hit-zone damage by 1.6x (body: 32).
     assert.equal(startCharge(state), true);
     assert.equal(useItem(state, 'doubleShot'), false);
-    updateCharge(state, 0.58 / GAME_CONFIG.physics.chargeRatePerSecond);
+    updateCharge(state, 0.56 / GAME_CONFIG.physics.chargeRatePerSecond);
     assert.equal(releaseCharge(state), true);
     assert.equal(state.players.p1.inventory.powerAttack, 0);
     assert.equal(state.players.p1.inventory.doubleShot, 1);
     assert.equal(state.activeTurnBuff, null);
 
     const { outcomes } = simulateTurnUntilResolved(state, () => 0.5);
-    const expectedDamage = Math.round(
-      GAME_CONFIG.weapon.baseDamage * GAME_CONFIG.items.powerAttack.damageMultiplier,
+    const struckZone = state.lastFeedback?.hitZone ?? 'body';
+    const expectedDamage = calculateZoneDamage(
+      struckZone,
+      GAME_CONFIG.items.powerAttack.damageMultiplier,
     );
     assert.deepEqual(outcomes, ['hit_target']);
     assert.equal(state.players.p2.hp, GAME_CONFIG.players.p2.maxHp - expectedDamage);
@@ -317,7 +327,7 @@ describe('Item system (Power Attack, Double Shot, Heal)', () => {
     const state = createInitialGameState(() => 0.5);
     assert.equal(useItem(state, 'doubleShot'), true);
     assert.equal(startCharge(state), true);
-    updateCharge(state, 0.58 / GAME_CONFIG.physics.chargeRatePerSecond);
+    updateCharge(state, 0.56 / GAME_CONFIG.physics.chargeRatePerSecond);
     assert.equal(releaseCharge(state), true);
 
     assert.equal(state.players.p1.inventory.doubleShot, 0);
@@ -329,7 +339,7 @@ describe('Item system (Power Attack, Double Shot, Heal)', () => {
     assert.deepEqual(outcomes, ['hit_target', 'hit_target']);
     assert.equal(
       state.players.p2.hp,
-      GAME_CONFIG.players.p2.maxHp - GAME_CONFIG.weapon.baseDamage * 2,
+      GAME_CONFIG.players.p2.maxHp - GAME_CONFIG.weapon.zoneDamage.body * 2,
     );
     assert.equal(state.activePlayerId, 'p2');
     assert.equal(state.phase, 'idle');
@@ -341,7 +351,7 @@ describe('Item system (Power Attack, Double Shot, Heal)', () => {
 
     assert.equal(useItem(state, 'doubleShot'), true);
     assert.equal(startCharge(state), true);
-    updateCharge(state, 0.58 / GAME_CONFIG.physics.chargeRatePerSecond);
+    updateCharge(state, 0.56 / GAME_CONFIG.physics.chargeRatePerSecond);
     assert.equal(releaseCharge(state), true);
 
     const { outcomes } = simulateTurnUntilResolved(state, () => 0.5);
@@ -395,10 +405,10 @@ describe('Win/loss detection & full match restart', () => {
     const state = createInitialGameState(() => 0.5);
     state.players.p2.hp = 40;
 
-    // P1 finishes P2 with Power Attack (40 DMG).
+    // P1 finishes P2 with a Power Attack headshot (48 DMG >= 40 HP).
     assert.equal(useItem(state, 'powerAttack'), true);
     assert.equal(startCharge(state), true);
-    updateCharge(state, 0.58 / GAME_CONFIG.physics.chargeRatePerSecond);
+    updateCharge(state, 0.54 / GAME_CONFIG.physics.chargeRatePerSecond);
     assert.equal(releaseCharge(state), true);
     simulateTurnUntilResolved(state, () => 0.5);
 
@@ -943,5 +953,166 @@ describe('Phase 4 network protocol, room codes & deterministic sync', () => {
       empiricalRate >= 0.22 && empiricalRate <= 0.38,
       `Expected ~30% AI hit rate across ${trials} trials, observed ${(empiricalRate * 100).toFixed(1)}% (${hits}/${trials})`,
     );
+  });
+});
+
+/** Reads RIFF/WAVE PCM header metadata from a binary WAV file. */
+function readWavMetadata(filePath: string): {
+  audioFormat: number;
+  channels: number;
+  sampleRate: number;
+  bitsPerSample: number;
+  dataBytes: number;
+} {
+  const buf = fs.readFileSync(filePath);
+  assert.equal(buf.toString('ascii', 0, 4), 'RIFF', `Invalid RIFF header: ${filePath}`);
+  assert.equal(buf.toString('ascii', 8, 12), 'WAVE', `Invalid WAVE header: ${filePath}`);
+  assert.equal(buf.toString('ascii', 12, 16), 'fmt ', `Missing fmt chunk: ${filePath}`);
+  return {
+    audioFormat: buf.readUInt16LE(20),
+    channels: buf.readUInt16LE(22),
+    sampleRate: buf.readUInt32LE(24),
+    bitsPerSample: buf.readUInt16LE(34),
+    dataBytes: buf.readUInt32LE(40),
+  };
+}
+
+describe('Phase 5 hit-zone damage, audio assets & cue transitions', () => {
+  it('computes exact hit-zone damages (30 head / 20 body / 15 limb) and 1.6x Power Attack (48 / 32 / 24)', () => {
+    assert.equal(calculateZoneDamage('head', 1), 30);
+    assert.equal(calculateZoneDamage('body', 1), 20);
+    assert.equal(calculateZoneDamage('limb', 1), 15);
+    assert.equal(calculateZoneDamage('head', GAME_CONFIG.items.powerAttack.damageMultiplier), 48);
+    assert.equal(calculateZoneDamage('body', GAME_CONFIG.items.powerAttack.damageMultiplier), 32);
+    assert.equal(calculateZoneDamage('limb', GAME_CONFIG.items.powerAttack.damageMultiplier), 24);
+
+    // Direct zone detection on both Capybara (P1) and Harp Seal (P2), including head > body > limb priority.
+    for (const id of ['p1', 'p2'] as const) {
+      const cfg = GAME_CONFIG.players[id];
+      const headCenter = {
+        x: cfg.hitZones.head.x + cfg.hitZones.head.width / 2,
+        y: cfg.hitZones.head.y + cfg.hitZones.head.height / 2,
+        radius: 6,
+      };
+      const bodyCenter = {
+        x: cfg.hitZones.body.x + cfg.hitZones.body.width / 2,
+        y: cfg.hitZones.body.y + cfg.hitZones.body.height - 10,
+        radius: 6,
+      };
+      const limbCenter = {
+        x: cfg.hitZones.limb.x + cfg.hitZones.limb.width / 2,
+        y: cfg.hitZones.limb.y + cfg.hitZones.limb.height / 2,
+        radius: 4,
+      };
+      assert.equal(detectHitZone(headCenter, cfg.hitbox, cfg.hitZones), 'head');
+      assert.equal(detectHitZone(bodyCenter, cfg.hitbox, cfg.hitZones), 'body');
+      assert.equal(detectHitZone(limbCenter, cfg.hitbox, cfg.hitZones), 'limb');
+    }
+
+    // Verify all 3 anatomical zones are reachable by live parabolic shots against Seal (P2) & Capybara (P1).
+    const verifyZoneReachable = (shooter: 'p1' | 'p2', target: 'p1' | 'p2'): void => {
+      const seen = new Map<string, number>();
+      for (let pct = 46; pct <= 64; pct += 1) {
+        const s = createInitialGameState(() => 0.5);
+        s.activePlayerId = shooter;
+        startCharge(s);
+        s.chargePower = pct / 100;
+        releaseCharge(s);
+        simulateTurnUntilResolved(s, () => 0.5);
+        if (s.lastFeedback?.outcome === 'hit_target' && s.lastFeedback.hitZone) {
+          seen.set(s.lastFeedback.hitZone, s.players[target].maxHp - s.players[target].hp);
+        }
+      }
+      assert.equal(seen.get('head'), 30, `${shooter} should reach ${target} head for 30 dmg`);
+      assert.equal(seen.get('body'), 20, `${shooter} should reach ${target} body for 20 dmg`);
+      assert.equal(seen.get('limb'), 15, `${shooter} should reach ${target} limb for 15 dmg`);
+    };
+
+    verifyZoneReachable('p1', 'p2');
+    verifyZoneReachable('p2', 'p1');
+  });
+
+  it('verifies all Phase 5 WAV SFX assets exist with valid PCM headers and non-zero duration', () => {
+    const entries = Object.entries(GAME_CONFIG.audio.effects);
+    assert.equal(entries.length, 7);
+    for (const [id, effect] of entries) {
+      const filePath = fileURLToPath(new URL(effect.url));
+      assert.equal(fs.existsSync(filePath), true, `Missing audio asset for ${id}: ${filePath}`);
+      const meta = readWavMetadata(filePath);
+      assert.equal(meta.audioFormat, 1, `${id} must be PCM WAV`);
+      assert.equal(meta.channels, 1, `${id} must be mono`);
+      assert.equal(meta.sampleRate, 22050, `${id} sample rate mismatch`);
+      assert.equal(meta.bitsPerSample, 16, `${id} bitsPerSample mismatch`);
+      assert.ok(meta.dataBytes > 4000, `${id} audio data unexpectedly short`);
+    }
+  });
+
+  it('persists mute state cleanly via AudioManager and detects exact audio cues on gameplay transitions', () => {
+    const backing = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        backing.set(key, value);
+      },
+    };
+
+    const manager = new AudioManager(fakeStorage);
+    assert.equal(manager.isMuted(), false);
+    assert.equal(manager.toggleMute(), true);
+    assert.equal(backing.get(GAME_CONFIG.audio.storageKey), '1');
+
+    const restored = new AudioManager(fakeStorage);
+    assert.equal(restored.isMuted(), true);
+    restored.setMuted(false);
+    assert.equal(backing.get(GAME_CONFIG.audio.storageKey), '0');
+
+    // Verify Double Shot emits two throw cues, hit cue, wind cue, heal cue, and victory cue.
+    const state = createInitialGameState(() => 0.5);
+    const snapshot = createAudioObserverSnapshot(state);
+
+    useItem(state, 'doubleShot');
+    startCharge(state);
+    state.chargePower = 0.56;
+    releaseCharge(state);
+    const firstThrowCues = collectAudioCuesFromTransition(snapshot, state);
+    assert.deepEqual(firstThrowCues.map((c) => c.id), ['throw']);
+
+    const seenDuringVolley: string[] = [];
+    for (let i = 0; i < 600 && state.phase === 'flying'; i += 1) {
+      advanceGame(state, GAME_CONFIG.physics.fixedStepSec, () => 0.9);
+      for (const cue of collectAudioCuesFromTransition(snapshot, state)) {
+        seenDuringVolley.push(cue.id);
+      }
+    }
+    assert.ok(seenDuringVolley.includes('throw'), 'Expected 2nd throw cue from Double Shot');
+    assert.ok(seenDuringVolley.includes('hit'), 'Expected body hit cue');
+
+    // P2 uses Heal -> emits 'heal' and transitions to Round 2 with strong wind -> emits 'wind'.
+    assert.equal(useItem(state, 'heal', () => 0.95), true);
+    const healAndWindCues = collectAudioCuesFromTransition(snapshot, state).map((c) => c.id);
+    assert.ok(healAndWindCues.includes('heal'));
+    assert.ok(healAndWindCues.includes('wind'));
+
+    // Headshot KO emits 'powerHit' and 'victory'.
+    state.players.p2.hp = 25;
+    state.windLevel = 0;
+    startCharge(state);
+    state.chargePower = 0.54;
+    releaseCharge(state);
+    collectAudioCuesFromTransition(snapshot, state);
+    const koCues: string[] = [];
+    for (let i = 0; i < 600 && state.phase === 'flying'; i += 1) {
+      advanceGame(state, GAME_CONFIG.physics.fixedStepSec, () => 0.5);
+      for (const cue of collectAudioCuesFromTransition(snapshot, state)) {
+        koCues.push(cue.id);
+      }
+    }
+    assert.equal(state.phase, 'game_over');
+    assert.ok(koCues.includes('powerHit'), 'Expected headshot to emit powerHit cue');
+    assert.ok(koCues.includes('victory'), 'Expected KO to emit victory cue');
+
+    // Restart emits no spurious sounds.
+    restartGame(state, () => 0.5);
+    assert.deepEqual(collectAudioCuesFromTransition(snapshot, state), []);
   });
 });

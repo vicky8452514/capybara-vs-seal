@@ -3,6 +3,11 @@
 import { GAME_CONFIG } from './config/gameConfig.ts';
 import type { PlayerId } from './config/gameConfig.ts';
 import {
+  AudioManager,
+  collectAudioCuesFromTransition,
+  createAudioObserverSnapshot,
+} from './core/audio.ts';
+import {
   AiTurnController,
   advanceGame,
   createInitialGameState,
@@ -50,6 +55,25 @@ function bootstrap(): void {
 
   const state = createInitialGameState();
   const aiController = new AiTurnController();
+  const audioManager = new AudioManager();
+  let audioSnapshot = createAudioObserverSnapshot(state);
+
+  const syncAudioSnapshot = (): void => {
+    audioSnapshot = createAudioObserverSnapshot(state);
+  };
+
+  const emitStateAudioCues = (): void => {
+    const cues = collectAudioCuesFromTransition(audioSnapshot, state);
+    for (const cue of cues) {
+      audioManager.play(cue.id, cue.volumeScale);
+    }
+  };
+
+  const unlockAudioOnFirstGesture = (): void => {
+    audioManager.unlock();
+  };
+  window.addEventListener('pointerdown', unlockAudioOnFirstGesture, { once: true, capture: true });
+  window.addEventListener('keydown', unlockAudioOnFirstGesture, { once: true, capture: true });
 
   let mode: GameSessionMode = 'local';
   let singleHumanPlayerId: PlayerId = 'p1';
@@ -98,6 +122,7 @@ function bootstrap(): void {
         roomCode: null,
         matchReady: true,
         rematchRequested: false,
+        muted: audioManager.isMuted(),
       };
     }
 
@@ -111,6 +136,7 @@ function bootstrap(): void {
         roomCode: null,
         matchReady: true,
         rematchRequested: false,
+        muted: audioManager.isMuted(),
       };
     }
 
@@ -132,6 +158,7 @@ function bootstrap(): void {
       roomCode: transport?.roomCode ?? null,
       matchReady: Boolean(onlineSync?.isReady()),
       rematchRequested,
+      muted: audioManager.isMuted(),
     };
   };
 
@@ -178,6 +205,7 @@ function bootstrap(): void {
     singleHumanPlayerId = humanPlayerId;
     aiController.reset();
     restartGame(state);
+    syncAudioSnapshot();
     hasStartedAnyMatch = true;
     clearRoomQueryParam();
     lobbyModal.setHostState('idle');
@@ -192,6 +220,7 @@ function bootstrap(): void {
     mode = 'local';
     if (shouldReset) {
       restartGame(state);
+      syncAudioSnapshot();
     }
     hasStartedAnyMatch = true;
     clearRoomQueryParam();
@@ -230,6 +259,7 @@ function bootstrap(): void {
         hasStartedAnyMatch = true;
         physicsAccumulatorSec = 0;
         hostSync.initializeHostMatch(undefined, hostPlayerId);
+        syncAudioSnapshot();
         lobbyModal.setHostState('idle');
         lobbyModal.close();
       },
@@ -268,6 +298,7 @@ function bootstrap(): void {
         onMatchRestarted: () => {
           rematchRequested = false;
           physicsAccumulatorSec = 0;
+          syncAudioSnapshot();
           gameCanvas.resetInputState();
         },
       },
@@ -329,6 +360,7 @@ function bootstrap(): void {
         hasStartedAnyMatch = true;
         rematchRequested = false;
         physicsAccumulatorSec = 0;
+        syncAudioSnapshot();
         gameCanvas.resetInputState();
         lobbyModal.setJoinState('idle');
         lobbyModal.close();
@@ -336,6 +368,7 @@ function bootstrap(): void {
       onMatchRestarted: () => {
         rematchRequested = false;
         physicsAccumulatorSec = 0;
+        syncAudioSnapshot();
         gameCanvas.resetInputState();
       },
     });
@@ -387,8 +420,12 @@ function bootstrap(): void {
       }
       aiController.reset();
       restartGame(state);
+      syncAudioSnapshot();
     },
     onToggleLanguage: toggleLanguage,
+    onToggleMute: () => {
+      audioManager.toggleMute();
+    },
     onOpenLobby: () => {
       gameCanvas.resetInputState();
       const canResume = hasStartedAnyMatch && !isDisconnected;
@@ -439,9 +476,11 @@ function bootstrap(): void {
         }
         advanceGame(state, fixedDt);
       }
+      emitStateAudioCues();
       physicsAccumulatorSec -= fixedDt;
     }
 
+    emitStateAudioCues();
     gameCanvas.render(state, clampedDt);
     gameHud.update(state, getSessionInfo());
 

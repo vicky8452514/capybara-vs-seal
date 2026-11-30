@@ -48,7 +48,8 @@ capybara-vs-seal/
 │   ├── core/
 │   │   ├── physics.ts            # 純邏輯：確定性拋物線、重力、風向、碰撞偵測（不依賴 DOM）
 │   │   ├── gameState.ts          # 遊戲狀態機：回合制、蓄力、血量、道具系統
-│   │   └── network.ts            # Phase 4：免費 WebRTC P2P 配對碼連線與指令同步（抽象介面解耦）
+│   │   ├── network.ts            # Phase 4：免費 WebRTC P2P 配對碼連線與指令同步（抽象介面解耦）
+│   │   └── audio.ts              # Phase 5：音效預載、播放解鎖、靜音管理與降級處理
 │   ├── i18n/
 │   │   ├── useLanguage.ts        # 多語系管理與 useLanguage().target() 實作
 │   │   ├── zh-TW.ts              # 繁體中文語系檔（預設）

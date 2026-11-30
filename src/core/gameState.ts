@@ -4,7 +4,9 @@ import { GAME_CONFIG } from '../config/gameConfig.ts';
 import type {
   BuffItemType,
   CharacterConfig,
+  CharacterHitZones,
   FacingDirection,
+  HitZoneKind,
   ItemType,
   PlayerId,
   Point2D,
@@ -13,6 +15,7 @@ import type {
 } from '../config/gameConfig.ts';
 import {
   calculateLaunchVelocity,
+  calculateZoneDamage,
   clamp,
   evaluateShotStep,
   generateRandomWind,
@@ -33,6 +36,7 @@ export interface PlayerState {
   readonly maxHp: number;
   hp: number;
   readonly hitbox: RectBounds;
+  readonly hitZones: CharacterHitZones;
   readonly muzzle: Point2D;
   readonly inventory: PlayerInventory;
 }
@@ -40,7 +44,7 @@ export interface PlayerState {
 export interface ActiveProjectile extends ProjectilePhysicsState {
   readonly ownerId: PlayerId;
   readonly weaponId: WeaponId;
-  readonly damage: number;
+  readonly damageMultiplier: number;
   readonly isPowerShot: boolean;
   readonly trail: Point2D[];
 }
@@ -50,7 +54,7 @@ export interface PendingVolley {
   cooldownSec: number;
   readonly ownerId: PlayerId;
   readonly weaponId: WeaponId;
-  readonly damage: number;
+  readonly damageMultiplier: number;
   readonly isPowerShot: boolean;
   readonly spawnX: number;
   readonly spawnY: number;
@@ -63,6 +67,7 @@ export interface FeedbackState {
   readonly outcome: FeedbackKind;
   readonly impactPoint: Point2D | null;
   readonly amount: number | null;
+  readonly hitZone: HitZoneKind | null;
   readonly isPowerShot: boolean;
   remainingSec: number;
 }
@@ -100,6 +105,11 @@ function createPlayerState(config: CharacterConfig): PlayerState {
     maxHp: config.maxHp,
     hp: config.maxHp,
     hitbox: { ...config.hitbox },
+    hitZones: {
+      head: { ...config.hitZones.head },
+      body: { ...config.hitZones.body },
+      limb: { ...config.hitZones.limb },
+    },
     muzzle: {
       x: config.hitbox.x + config.muzzleOffset.x,
       y: config.hitbox.y + config.muzzleOffset.y,
@@ -212,6 +222,7 @@ export function useItem(
         y: activePlayer.hitbox.y + 12,
       },
       amount: healedAmount,
+      hitZone: null,
       isPowerShot: false,
       remainingSec: GAME_CONFIG.environment.feedbackDurationSec,
     };
@@ -263,17 +274,17 @@ export function releaseCharge(state: GameState): boolean {
   );
 
   let totalShots = 1;
-  let damage: number = GAME_CONFIG.weapon.baseDamage;
+  let damageMultiplier = 1;
   let isPowerShot = false;
 
   if (state.activeTurnBuff === 'powerAttack' && shooter.inventory.powerAttack > 0) {
     shooter.inventory.powerAttack -= 1;
-    damage = Math.round(GAME_CONFIG.weapon.baseDamage * GAME_CONFIG.items.powerAttack.damageMultiplier);
+    damageMultiplier = GAME_CONFIG.items.powerAttack.damageMultiplier;
     isPowerShot = true;
   } else if (state.activeTurnBuff === 'doubleShot' && shooter.inventory.doubleShot > 0) {
     shooter.inventory.doubleShot -= 1;
     totalShots = GAME_CONFIG.items.doubleShot.projectileCount;
-    damage = Math.round(GAME_CONFIG.weapon.baseDamage * GAME_CONFIG.items.doubleShot.damageMultiplier);
+    damageMultiplier = GAME_CONFIG.items.doubleShot.damageMultiplier;
   }
 
   const firstProjectile: ActiveProjectile = {
@@ -284,7 +295,7 @@ export function releaseCharge(state: GameState): boolean {
     radius: GAME_CONFIG.weapon.radius,
     ownerId: shooter.id,
     weaponId: shooter.weaponId,
-    damage,
+    damageMultiplier,
     isPowerShot,
     trail: [{ x: shooter.muzzle.x, y: shooter.muzzle.y }],
   };
@@ -297,7 +308,7 @@ export function releaseCharge(state: GameState): boolean {
           cooldownSec: GAME_CONFIG.items.doubleShot.intervalSec,
           ownerId: shooter.id,
           weaponId: shooter.weaponId,
-          damage,
+          damageMultiplier,
           isPowerShot,
           spawnX: shooter.muzzle.x,
           spawnY: shooter.muzzle.y,
@@ -418,6 +429,7 @@ export function advanceGame(
         groundY: GAME_CONFIG.canvas.groundY,
         obstacle: state.obstacle,
         target: targetPlayer.hitbox,
+        targetZones: targetPlayer.hitZones,
       },
       GAME_CONFIG.physics.subStepSec,
     );
@@ -439,11 +451,14 @@ export function advanceGame(
     resolvedOutcome = evaluation.outcome;
 
     if (evaluation.outcome === 'hit_target') {
-      applyDamage(targetPlayer, projectile.damage);
+      const hitZone = evaluation.hitZone ?? 'body';
+      const dealtDamage = calculateZoneDamage(hitZone, projectile.damageMultiplier);
+      applyDamage(targetPlayer, dealtDamage);
       state.lastFeedback = {
         outcome: 'hit_target',
         impactPoint: evaluation.impactPoint,
-        amount: projectile.damage,
+        amount: dealtDamage,
+        hitZone,
         isPowerShot: projectile.isPowerShot,
         remainingSec: GAME_CONFIG.environment.feedbackDurationSec,
       };
@@ -462,6 +477,7 @@ export function advanceGame(
         outcome: evaluation.outcome,
         impactPoint: evaluation.impactPoint,
         amount: null,
+        hitZone: null,
         isPowerShot: projectile.isPowerShot,
         remainingSec: GAME_CONFIG.environment.feedbackDurationSec,
       };
@@ -483,7 +499,7 @@ export function advanceGame(
         radius: volley.radius,
         ownerId: volley.ownerId,
         weaponId: volley.weaponId,
-        damage: volley.damage,
+        damageMultiplier: volley.damageMultiplier,
         isPowerShot: volley.isPowerShot,
         trail: [{ x: volley.spawnX, y: volley.spawnY }],
       });
@@ -590,6 +606,7 @@ export function computeAiShotPlan(
     groundY: GAME_CONFIG.canvas.groundY,
     obstacle: state.obstacle,
     target: opponent.hitbox,
+    targetZones: opponent.hitZones,
   };
 
   let bestPower = (minPower + maxPower) / 2;
