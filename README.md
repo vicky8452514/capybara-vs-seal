@@ -2,60 +2,158 @@
 
 # Capybara vs Harp Seal
 
-A parabolic artillery battle game set on a sunny coastal boardwalk, featuring a Capybara throwing Oranges against a Harp Seal throwing Small Fish across a central sandcastle. Play **Solo vs CPU**, **Local 2P**, or **Online P2P** with friends across devices using zero-cost WebRTC room codes.
+[![Deploy to GitHub Pages](https://github.com/vicky8452514/capybara-vs-seal/actions/workflows/deploy.yml/badge.svg)](https://github.com/vicky8452514/capybara-vs-seal/actions/workflows/deploy.yml)
 
-## Features
+A sunny coastal turn-based parabolic artillery battle game where **P1 Capybara** (on the left wooden boardwalk, throwing Oranges) faces off against **P2 Harp Seal** (on the right sandy shore, throwing Small Fish) across a central sandcastle.
+
+**[Play Online Now (GitHub Pages)](https://vicky8452514.github.io/capybara-vs-seal/)**
+
+---
+
+## Highlights
 
 - **3 Play Modes**:
-  - **Solo vs CPU**: Choose either **P1 Capybara** or **P2 Harp Seal** (click again to deselect/switch), and the CPU controls the opposite side with wind-aware ballistic aiming and tactical item usage.
+  - **Solo vs CPU**: Choose **P1 Capybara** or **P2 Harp Seal** (click again to deselect or switch). The CPU controls the opposite animal with wind- and obstacle-aware parabolic planning (~30% balanced hit accuracy) and tactical item usage.
   - **Local 2P**: Pass-and-play on the same device with zero network setup.
-  - **Online P2P (Multi-Room Concurrent)**: Each match runs on its own PeerJS/WebRTC room with a unique 6-character code, allowing dozens of pairs to battle online simultaneously. The room host can pick **either** Capybara (P1) or Harp Seal (P2) when creating a room (or deselect before starting), and the joining guest automatically takes the other animal.
-- **Parabolic Physics, Hit Zones & Full-Round Wind**: Hold pointer or `Space` to charge throw power at a fixed 50° launch angle. Wind shifts once per full round (after both P1 and P2 act). Impact damage varies by anatomical hit zone: **Head = 30 HP** (48 with Power Attack), **Body = 20 HP** (32 with Power Attack), and **Rear / Tail = 15 HP** (24 with Power Attack).
-- **Tactical Items (1 use each per match)**:
-  - **Double Shot**: Fires 2 sequential projectiles in one turn.
-  - **Power Attack**: Deals 1.6x zone damage (`48 / 32 / 24`) on direct hit with an enhanced projectile aura.
-  - **Heal**: Restores +30 HP (up to max HP) and ends the turn immediately.
-- **Coastal Sound Effects & Tactile Polish**: Lightweight Web Audio SFX (`throw`, `hit`, `power_hit`, `blocked`, `heal`, `wind`, `victory`) with a persistent HUD mute button, impact screen shake, hit/sand/heal particles, and animated sky breeze streaks.
-- **Deterministic Online Sync**: Fixed-timestep physics (`1/60s`) paired with a host-authoritative Mulberry32 PRNG seed keeps trajectories, wind, items, and HP synchronized across both browsers via PeerJS (`0.peerjs.com`) + WebRTC DataChannel.
-- **Bilingual UI**: Instant runtime switching between Traditional Chinese (default) and English.
-- **Responsive 16:9 Stage**: Fixed `1280x720` logical canvas scaled proportionally to fit desktop and mobile screens, with 8-frame sprite-sheet animations and geometric fallbacks.
+  - **Online P2P (Multi-Room Concurrent)**: Serverless cross-device play powered by PeerJS + WebRTC DataChannel. Every match uses an independent 6-character room code (`?room=XXXXXX`), allowing dozens of pairs to battle online at the same time. The host can freely choose either Capybara or Harp Seal (or deselect before creating the room), and the guest automatically takes the other side.
+- **Anatomical Hit-Zone Damage & Full-Round Wind**: Fixed 50° launch angle with hold-to-charge power. Wind shifts once per full round (`-10` to `+10`) after both P1 and P2 finish their turns. Impact damage depends on where the projectile hits.
+- **Tactical Items**: Each player starts every match with 1× **Double Shot**, 1× **Power Attack**, and 1× **Heal**.
+- **Coastal Audio & Tactile Polish**: 7 lightweight Web Audio `.wav` sound effects with automatic first-gesture unlock and a persistent mute button, plus impact screen shake, hit/sand/heal particles, animated sky breeze streaks, and a 3-dot launch guide.
+- **Deterministic Online Sync**: Fixed-timestep physics (`1/60s` simulation, `1/120s` anti-tunneling collision sub-steps) and a host-seeded Mulberry32 PRNG ensure trajectories, wind shifts, items, and HP stay 100% synchronized over minimal action messages.
+- **Bilingual UI & Responsive 16:9 Stage**: Instant runtime switching between Traditional Chinese (default) and English on a proportionally scaled `1280×720` logical canvas with 8-frame sprite-sheet animations and automatic geometric fallbacks.
 
-## Controls
+---
 
-- **Charge & Throw**: Press and hold anywhere on the canvas (mouse/touch) or hold `Space`, then release to throw on your turn.
-- **Use Items**: Click any available item button on your player card before charging.
-- **Mode Switching**: Open **Mode / Online** in the top HUD at any time to switch between Solo vs CPU, Local 2P, Create Room, or Join Room.
+## Gameplay Mechanics
+
+### Characters & Arena
+
+| Side | Character | Weapon | Starting Position | Max HP |
+| :--- | :--- | :--- | :--- | :---: |
+| **P1** | Capybara | Orange | Left wooden boardwalk (facing right) | 100 |
+| **P2** | Harp Seal | Small Fish | Right sandy coast (facing left) | 100 |
+| **Center** | Sandcastle | Obstacle | Central sandy beach (`x = 640`) | Blocks projectiles |
+
+### Hit-Zone Damage
+
+Both Capybara and Harp Seal share symmetric anatomical hit zones (evaluated with `Head > Body > Rear / Tail` priority):
+
+| Hit Zone | Normal Hit | Power Attack (`1.6×`) |
+| :--- | :---: | :---: |
+| **Head (Critical)** | `-30 HP` | `-48 HP` |
+| **Body (Direct Hit)** | `-20 HP` | `-32 HP` |
+| **Rear / Tail (Glancing)** | `-15 HP` | `-24 HP` |
+
+### Tactical Items (1 Use Each per Match)
+
+| Item | Effect | Turn Behavior |
+| :--- | :--- | :--- |
+| **Double Shot** | Fires 2 consecutive projectiles (`0.25s` apart) with the same charge power | Activates as a buff before throwing (click again to cancel) |
+| **Power Attack** | Multiplies hit-zone damage by `1.6×` (`48 / 32 / 24`) with energized aura | Activates as a buff before throwing (click again to cancel) |
+| **Heal** | Restores `+30 HP` (capped at `100 HP`) with healing sparkles | Triggers immediately and ends the current turn |
+
+---
+
+## Controls & Online Quick Start
+
+### Controls
+
+- **Charge & Throw**: Press and hold anywhere on the canvas (mouse or touch) or hold `Space` on your turn; release to throw.
+- **Use Items**: Click an available item button on your player card before charging.
+- **Audio Mute**: Click the speaker button (`🔊` / `🔇`) in the top HUD bar; preference is saved in `localStorage`.
+- **Language Toggle**: Click the language button in the top HUD bar to switch between Traditional Chinese and English immediately.
+- **Switch Mode / Restart**: Click **Mode / Online** to change play modes at any time, or **Restart** to begin a fresh match.
+
+### Playing Online with a Friend
+
+1. Open [the live game](https://vicky8452514.github.io/capybara-vs-seal/) and select **Online P2P** in the mode modal (or click **Mode / Online** in the HUD).
+2. **Host**: Pick **P1 Capybara** or **P2 Harp Seal** and click **Create Room** to generate a 6-character code and shareable invite link (`?room=XXXXXX`).
+3. **Guest**: Open the invite link directly, or switch to the **Join Room** tab and enter the 6-character code.
+4. Once both peers connect over WebRTC, the match starts immediately with synchronized wind, turns, items, and HP.
+
+---
+
+## Tech Stack
+
+| Layer | Technology |
+| :--- | :--- |
+| Language & Build | TypeScript 5.8 (strict mode), Vite 6 (`--base=./`) |
+| Rendering & Audio | HTML5 Canvas 2D (8-frame sprite sheets + vector fallback), Web Audio API |
+| Online Networking | PeerJS (`peerjs`) + WebRTC DataChannel + Google public STUN |
+| Testing | Node.js 22+ native test runner (`node --test tests/physics.test.ts`) |
+| Hosting & CI/CD | GitHub Actions (`.github/workflows/deploy.yml`) → GitHub Pages |
+
+---
+
+## Project Structure
+
+```text
+capybara-vs-seal/
+├── ARCHITECTURE_AND_RULES.md     # Architecture constraints, asset specs, and phased plan
+├── .github/workflows/deploy.yml  # GitHub Actions build, test, and Pages deployment
+├── README.md                     # English documentation (default)
+├── README.zh-TW.md               # Traditional Chinese documentation
+├── index.html                    # Application entry HTML
+├── package.json                  # Scripts and dependencies
+├── src/
+│   ├── main.ts                   # Entry point, fixed-step loop, audio & network wiring
+│   ├── config/
+│   │   └── gameConfig.ts         # Centralized physics, hit zones, AI, sprites, audio & P2P config
+│   ├── core/
+│   │   ├── physics.ts            # Pure analytical kinematics, wind acceleration & hit-zone collision
+│   │   ├── gameState.ts          # Turn state machine, items, volley queue & AiTurnController
+│   │   ├── network.ts            # Protocol validation, room codes, Mulberry32 PRNG & PeerJS sync
+│   │   └── audio.ts              # Web Audio SFX preloader, unlock, mute storage & cue detector
+│   ├── i18n/
+│   │   ├── useLanguage.ts        # Reactive localization controller (useLanguage().target())
+│   │   ├── zh-TW.ts              # Traditional Chinese locale (default)
+│   │   └── en.ts                 # English locale (strict key parity)
+│   ├── components/
+│   │   ├── GameCanvas.ts/.css    # 16:9 Canvas renderer, sprite clips, particles & input locks
+│   │   ├── GameHUD.ts/.css       # Player cards, wind banner, item buttons & utility bar
+│   │   └── LobbyModal.ts/.css    # 3-mode lobby, animal pickers, room pairing & disconnect modal
+│   └── assets/
+│       ├── characters/           # 1024×512 (4×2, 256×256/frame) transparent PNG sprite sheets
+│       ├── weapons/              # 256×128 (4×2, 64×64/frame) transparent PNG sprite sheets
+│       ├── backgrounds/          # 1280×720 WebP arena background & 256×256 PNG sandcastle
+│       └── audio/                # 7 synthesized 16-bit PCM .wav sound effects
+└── tests/
+    └── physics.test.ts           # Pure-code tests (physics, hit zones, AI, i18n, assets, audio, sync)
+```
+
+---
 
 ## Local Development
 
 ### Prerequisites
 
-- Node.js 22+ and npm
+- **Node.js 22+** and **npm**
 
-### Commands
+### Setup & Commands
 
 ```bash
+git clone https://github.com/vicky8452514/capybara-vs-seal.git
+cd capybara-vs-seal
 npm install
+
 npm run dev        # Start local Vite dev server
 npm run typecheck  # Run strict TypeScript check (tsc --noEmit)
-npm test           # Run Node pure-code unit & sync tests
+npm test           # Run all 31 pure-code unit, asset, audio & P2P sync tests
 npm run build      # Typecheck and build ./dist with relative asset paths (--base=./)
 npm run preview    # Preview the production build locally
 ```
 
-## Architecture
-
-- `src/config/gameConfig.ts` — Centralized physics, AI, character, sprite-sheet, item, and network constants.
-- `src/core/physics.ts` — DOM-free analytical projectile kinematics, wind acceleration, and anti-tunneling collision detection.
-- `src/core/gameState.ts` — Turn-based state machine, item inventory, volley scheduling, win/loss resolution, and `AiTurnController`.
-- `src/core/network.ts` — Transport-agnostic protocol validation, room code utilities, Mulberry32 seeded PRNG, `OnlineMatchSync`, and `PeerJS` WebRTC implementation.
-- `src/core/audio.ts` — Web Audio SFX preloader, autoplay unlock, mute persistence, and state-transition cue detector (`src/assets/audio/`).
-- `src/components/GameCanvas.ts` — Canvas 2D sprite-sheet renderer, fallback vector rendering, and input locks.
-- `src/components/GameHUD.ts` & `src/components/LobbyModal.ts` — Bilingual HUD, 3-mode lobby with animal pickers, and disconnect handling.
-- `src/i18n/` — Localization controller (`useLanguage().target()`) with strict key parity between `zh-TW.ts` and `en.ts`.
+---
 
 ## Deployment (GitHub Pages)
 
-Pushing to `main` triggers [.github/workflows/deploy.yml](./.github/workflows/deploy.yml) to run `typecheck`, `test`, and `build` (`vite build --base=./`), then publish `./dist` to GitHub Pages automatically. Make sure **Settings → Pages → Source** is set to **GitHub Actions** in your repository.
+Every push to `main` triggers [.github/workflows/deploy.yml](./.github/workflows/deploy.yml) to:
 
-> **Note on NAT / Firewalls**: Free P2P WebRTC uses public STUN servers (`stun.l.google.com:19302`) with no paid TURN relay. Home Wi-Fi and most mobile networks connect directly; strict corporate/symmetric NAT firewalls may time out.
+1. Install dependencies with `npm ci` on Node.js 22.
+2. Run `npm run typecheck` and `npm test`.
+3. Build `./dist` via `npm run build` (`vite build --base=./`, ensuring subpath asset compatibility).
+4. Publish `./dist` to GitHub Pages.
+
+To deploy from a fork, enable **Settings → Pages → Source → GitHub Actions** in your repository settings.
+
+> **Note on NAT / Firewalls**: Free P2P WebRTC uses PeerJS public signaling (`0.peerjs.com`) and Google public STUN servers (`stun.l.google.com:19302`) without a paid TURN relay. Home Wi-Fi and most mobile networks connect directly; strict corporate firewalls or symmetric NAT networks may experience connection timeouts. Because `src/core/network.ts` decouples transport behind an abstract interface, a WebSocket relay (e.g., Cloudflare Workers) can be swapped in later without changing game logic.
