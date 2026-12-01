@@ -22,6 +22,8 @@
   width: min(100%, 540px);
   max-height: 100%;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   background: rgba(15, 23, 42, 0.96);
   border: 1.5px solid rgba(255, 255, 255, 0.18);
   border-radius: 16px;
@@ -444,7 +446,7 @@
   background: rgba(15, 23, 42, 0.92);
   color: #ffffff;
   font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
-  font-size: clamp(14px, 1.5vw, 18px);
+  font-size: clamp(16px, 1.5vw, 18px);
   font-weight: 700;
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -477,6 +479,37 @@
   font-size: clamp(10.5px, 1vw, 12px);
   color: #fecaca;
   text-align: center;
+}
+
+/* Compact vertical spacing for short mobile landscape viewports so modal content stays accessible. */
+@media (max-height: 460px) {
+  .lobby-overlay {
+    padding: 6px;
+  }
+
+  .lobby-card {
+    padding: 8px 12px;
+    gap: 6px;
+    border-radius: 12px;
+  }
+
+  .lobby-section {
+    padding: 7px 10px;
+    gap: 6px;
+  }
+
+  .lobby-room-box {
+    padding: 7px 10px;
+    gap: 4px;
+  }
+}
+
+/* Give LobbyModal full viewport height on narrow tall windows (phones in portrait & narrow desktop). */
+@media (max-width: 599px) and (min-height: 440px) {
+  .lobby-overlay {
+    position: fixed;
+    padding: 12px;
+  }
 }
 
 .lobby-error-box[hidden] {

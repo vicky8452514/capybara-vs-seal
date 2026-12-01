@@ -4,11 +4,11 @@ import type { TranslationSchema } from './zh-TW.ts';
 
 export const en: TranslationSchema = {
   meta: {
-    title: 'Capybara vs Harp Seal',
+    title: 'Capybara vs Seal',
   },
   players: {
     capybara: 'Capybara',
-    seal: 'Harp Seal',
+    seal: 'Seal',
   },
   weapons: {
     orange: 'Orange',
@@ -69,7 +69,7 @@ export const en: TranslationSchema = {
     pickCapybaraDesc: 'Left Boardwalk · Throws Oranges (First)',
     pickSealDesc: 'Right Coast · Throws Small Fish (Second)',
     localCardTitle: 'Local 2P Pass & Play',
-    localCardDesc: 'Take turns on one screen as P1 Capybara vs P2 Harp Seal with zero network setup.',
+    localCardDesc: 'Take turns on one screen as P1 Capybara vs P2 Seal with zero network setup.',
     localPlayButton: 'Play Local 2P',
     onlineCapacityNote: 'Each room hosts 2 players via P2P; unique 6-char codes let dozens play in parallel.',
     hostTab: 'Create Room',

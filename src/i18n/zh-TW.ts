@@ -133,11 +133,11 @@ export interface TranslationSchema {
 
 export const zhTW: TranslationSchema = {
   meta: {
-    title: '水豚 vs 豎琴海豹',
+    title: '水豚 vs 海豹',
   },
   players: {
     capybara: '水豚',
-    seal: '豎琴海豹',
+    seal: '海豹',
   },
   weapons: {
     orange: '橘子',
@@ -198,7 +198,7 @@ export const zhTW: TranslationSchema = {
     pickCapybaraDesc: '左側木棧道 · 投擲橘子（先手）',
     pickSealDesc: '右側海岸邊 · 投擲小魚（後手）',
     localCardTitle: '同裝置單機雙人對戰',
-    localCardDesc: 'P1 水豚與 P2 豎琴海豹在同一台裝置上輪流蓄力投擲，無需網路即可開玩。',
+    localCardDesc: 'P1 水豚與 P2 海豹在同一台裝置上輪流蓄力投擲，無需網路即可開玩。',
     localPlayButton: '開始單機雙人對戰',
     onlineCapacityNote: '每組 2 人獨立 P2P 連線，不同配對碼互不干擾，可多人同時在線上開房對戰。',
     hostTab: '建立新房間',

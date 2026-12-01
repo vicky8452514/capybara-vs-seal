@@ -464,7 +464,7 @@ describe('Multi-language i18n key parity, formatting & controller', () => {
     );
     assert.equal(
       formatMessage(en.gameOver.winnerTemplate, { player: en.players.seal }),
-      'Harp Seal Wins!',
+      'Seal Wins!',
     );
   });
 

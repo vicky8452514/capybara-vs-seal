@@ -13,11 +13,13 @@ body,
   padding: 0;
   width: 100%;
   height: 100%;
+  height: 100dvh;
   overflow: hidden;
   background-color: #131820;
   font-family: 'Segoe UI', 'PingFang TC', 'Microsoft JhengHei', sans-serif;
   user-select: none;
   -webkit-user-select: none;
+  touch-action: manipulation;
 }
 
 #app {
@@ -25,17 +27,89 @@ body,
   align-items: center;
   justify-content: center;
   padding: 12px;
+  padding:
+    max(12px, env(safe-area-inset-top))
+    max(12px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom))
+    max(12px, env(safe-area-inset-left));
 }
 
 .game-canvas-stage {
   position: relative;
+  flex: 0 0 auto;
   aspect-ratio: 16 / 9;
+  /* Progressive fallback for browsers without container query units. */
   width: min(100%, calc((100vh - 24px) * 16 / 9));
-  max-height: 100%;
+  width: min(100%, calc((100dvh - 24px) * 16 / 9));
   border-radius: 12px;
   overflow: hidden;
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
   background-color: #7ec8e3;
+  container: stage / inline-size;
+}
+
+/* Remove outer margins on short landscape screens (phones) to maximize the 16:9 stage. */
+@media (max-height: 500px) {
+  #app {
+    padding:
+      env(safe-area-inset-top)
+      env(safe-area-inset-right)
+      env(safe-area-inset-bottom)
+      env(safe-area-inset-left);
+  }
+
+  .game-canvas-stage {
+    width: min(100%, calc(100vh * 16 / 9));
+    width: min(100%, calc(100dvh * 16 / 9));
+    border-radius: 0;
+    box-shadow: none;
+  }
+}
+
+/* Exact container-driven 16:9 fit that accounts for safe-area padding and dynamic toolbars. */
+@supports (width: 100cqw) {
+  #app {
+    container-type: size;
+  }
+
+  .game-canvas-stage {
+    width: min(100cqw, calc(100cqh * 16 / 9));
+    height: min(100cqh, calc(100cqw * 9 / 16));
+  }
+}
+
+/* Narrow tall viewports (phones in portrait & narrow desktop windows): dock HUD outside the 16:9 canvas. */
+@media (max-width: 599px) and (min-height: 440px) {
+  #app {
+    padding: 8px;
+    padding:
+      max(8px, env(safe-area-inset-top))
+      max(8px, env(safe-area-inset-right))
+      max(8px, env(safe-area-inset-bottom))
+      max(8px, env(safe-area-inset-left));
+  }
+
+  .game-canvas-stage {
+    width: 100%;
+    height: auto;
+    max-height: 100%;
+    aspect-ratio: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px;
+    background-color: #0f172a;
+    overflow-y: auto;
+  }
+
+  .game-canvas {
+    order: 2;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 16 / 9;
+    border-radius: 8px;
+    flex-shrink: 0;
+  }
 }
 
 .game-canvas {
