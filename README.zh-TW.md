@@ -4,7 +4,7 @@
 
 [![Deploy to GitHub Pages](https://github.com/vicky8452514/capybara-vs-seal/actions/workflows/deploy.yml/badge.svg)](https://github.com/vicky8452514/capybara-vs-seal/actions/workflows/deploy.yml)
 
-晴朗海岸木棧道主題的回合制拋物線對戰遊戲！左側木棧道上的**水豚（P1）**投擲橘子，對決右側沙灘海岸邊的**豎琴海豹（P2）**投擲小魚，越過中央沙堡展開攻防。
+晴朗海岸木棧道主題的回合制拋物線對戰遊戲！左側木棧道上的**水豚（P1**投擲橘子，對決右側沙灘海岸邊的**豎琴海豹（P2**投擲小魚，越過中央沙堡展開攻防。
 
 **[立即線上遊玩（GitHub Pages）](https://vicky8452514.github.io/capybara-vs-seal/)**
 
