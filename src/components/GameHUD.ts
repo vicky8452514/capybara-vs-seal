@@ -204,13 +204,18 @@ export class GameHUD {
       handlers.onRestart();
     });
 
+    // Group wind panel and mode badge so narrow portrait viewports can dock them below player item bars.
+    const windRow = document.createElement('div');
+    windRow.className = 'hud-wind-row';
+    windRow.append(windPanel, this.modeBadgeEl);
+
     utilityRow.append(
       this.lobbyButtonEl,
       this.langButtonEl,
       this.soundButtonEl,
       this.restartTopButtonEl,
     );
-    centerCol.append(windPanel, this.modeBadgeEl, utilityRow);
+    centerCol.append(windRow, utilityRow);
 
     topBar.append(p1Card.cardEl, centerCol, p2Card.cardEl);
 

@@ -248,6 +248,10 @@
   max-width: clamp(192px, 23vw, 272px);
 }
 
+.hud-wind-row {
+  display: contents;
+}
+
 .hud-wind-panel {
   background: rgba(15, 23, 42, 0.84);
   border: 1px solid rgba(255, 255, 255, 0.18);
@@ -705,23 +709,28 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-areas:
-      'center center'
-      'p1 p2';
+      'utils utils'
+      'p1 p2'
+      'wind-row wind-row';
+    align-items: stretch;
     gap: 6px;
     flex-shrink: 0;
   }
 
   .hud-center-column {
-    grid-area: center;
+    display: contents;
     max-width: none;
-    width: 100%;
+    width: auto;
+  }
+
+  .hud-wind-row {
+    grid-area: wind-row;
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      'wind badge'
-      'utils utils';
+    grid-template-areas: 'wind badge';
     align-items: center;
-    gap: 5px 8px;
+    gap: 8px;
+    width: 100%;
   }
 
   .hud-wind-panel {
