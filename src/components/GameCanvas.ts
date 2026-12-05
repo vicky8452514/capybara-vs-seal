@@ -1,10 +1,11 @@
 // Canvas 2D renderer with 8-frame sprite sheet animations, geometric fallbacks, and input control.
 
 import './GameCanvas.css';
-import { GAME_CONFIG } from '../config/gameConfig.ts';
+import { GAME_CONFIG, getEmojiReactionConfig } from '../config/gameConfig.ts';
 import type {
   AnimationClipConfig,
   CharacterClipName,
+  EmojiReactionId,
   FacingDirection,
   PlayerId,
   SpriteSheetConfig,
@@ -37,6 +38,12 @@ interface VisualParticle {
   gravity: number;
 }
 
+interface ActiveEmojiBubble {
+  readonly emojiId: EmojiReactionId;
+  elapsedSec: number;
+  readonly durationSec: number;
+}
+
 export class GameCanvas {
   public readonly stageElement: HTMLDivElement;
   public readonly canvasElement: HTMLCanvasElement;
@@ -62,6 +69,10 @@ export class GameCanvas {
   private shakeDurationSec = 0.2;
   private shakeMagnitude = 0;
   private particles: VisualParticle[] = [];
+  private readonly emojiBubbles: Record<PlayerId, ActiveEmojiBubble | null> = {
+    p1: null,
+    p2: null,
+  };
 
   constructor(handlers: GameCanvasHandlers) {
     this.handlers = handlers;
@@ -154,9 +165,26 @@ export class GameCanvas {
 
     ctx.restore();
 
+    this.drawEmojiBubbles(ctx, state);
+
     if (state.lastFeedback) {
       this.drawFeedback(ctx, state);
     }
+  }
+
+  /** Displays an animated OpenMoji speech bubble above the specified player's character. */
+  public showEmojiReaction(playerId: PlayerId, emojiId: EmojiReactionId): void {
+    this.emojiBubbles[playerId] = {
+      emojiId,
+      elapsedSec: 0,
+      durationSec: GAME_CONFIG.chat.emojiBubbleDurationSec,
+    };
+  }
+
+  /** Clears active character emoji bubbles when leaving an online match. */
+  public clearEmojiReactions(): void {
+    this.emojiBubbles.p1 = null;
+    this.emojiBubbles.p2 = null;
   }
 
   private preloadSprites(): void {
@@ -167,6 +195,7 @@ export class GameCanvas {
       GAME_CONFIG.players.p2.sprite.url,
       GAME_CONFIG.weapon.sprites.orange.url,
       GAME_CONFIG.weapon.sprites.fish.url,
+      ...GAME_CONFIG.chat.emojis.map((emoji) => emoji.url),
     ];
 
     for (const url of urls) {
@@ -201,6 +230,13 @@ export class GameCanvas {
     for (const id of ['p1', 'p2'] as const) {
       this.throwAnimSec[id] = Math.max(0, this.throwAnimSec[id] - safeDt);
       this.hurtAnimSec[id] = Math.max(0, this.hurtAnimSec[id] - safeDt);
+      const bubble = this.emojiBubbles[id];
+      if (bubble) {
+        bubble.elapsedSec += safeDt;
+        if (bubble.elapsedSec >= bubble.durationSec) {
+          this.emojiBubbles[id] = null;
+        }
+      }
     }
     this.shakeRemainingSec = Math.max(0, this.shakeRemainingSec - safeDt);
     this.stepParticles(safeDt);
@@ -438,6 +474,12 @@ export class GameCanvas {
       if (event.button !== 0 && event.pointerType === 'mouse') {
         return;
       }
+      if (
+        document.activeElement instanceof HTMLElement &&
+        document.activeElement !== this.canvasElement
+      ) {
+        document.activeElement.blur();
+      }
       if (!this.isControlAllowed()) {
         return;
       }
@@ -466,9 +508,8 @@ export class GameCanvas {
         return;
       }
       if (
-        event.target instanceof HTMLButtonElement ||
-        event.target instanceof HTMLInputElement ||
-        event.target instanceof HTMLTextAreaElement
+        event.target instanceof Element &&
+        event.target.closest('button, input, textarea, [contenteditable="true"]')
       ) {
         return;
       }
@@ -1236,6 +1277,91 @@ export class GameCanvas {
     ctx.fill();
 
     ctx.restore();
+  }
+
+  private drawEmojiBubbles(ctx: CanvasRenderingContext2D, state: GameState): void {
+    for (const playerId of ['p1', 'p2'] as const) {
+      const bubble = this.emojiBubbles[playerId];
+      if (!bubble) {
+        continue;
+      }
+
+      const player = state.players[playerId];
+      const centerX = player.hitbox.x + player.hitbox.width / 2;
+      const t = bubble.elapsedSec;
+      const remaining = Math.max(0, bubble.durationSec - t);
+      const alpha = Math.max(0, Math.min(1, t / 0.14, remaining / 0.42));
+
+      let scale = 1;
+      if (t < 0.14) {
+        scale = 0.65 + (t / 0.14) * 0.47;
+      } else if (t < 0.24) {
+        scale = 1.12 - ((t - 0.14) / 0.1) * 0.12;
+      }
+
+      const floatOffsetY = -10 * Math.min(1, t / Math.max(0.01, bubble.durationSec));
+      const bubbleWidth = 86;
+      const bubbleHeight = 76;
+      const tailHeight = 11;
+      const bubbleCenterY = 382 + floatOffsetY;
+      const borderColor = playerId === 'p1' ? '#f59e0b' : '#38bdf8';
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(centerX, bubbleCenterY);
+      ctx.scale(scale, scale);
+
+      ctx.shadowColor = 'rgba(15, 23, 42, 0.28)';
+      ctx.shadowBlur = 14;
+      ctx.shadowOffsetY = 5;
+
+      // Speech bubble body + downward pointer tail.
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = 3;
+
+      const left = -bubbleWidth / 2;
+      const top = -bubbleHeight / 2;
+      const right = bubbleWidth / 2;
+      const bottom = bubbleHeight / 2;
+      const r = 18;
+
+      ctx.beginPath();
+      ctx.moveTo(left + r, top);
+      ctx.lineTo(right - r, top);
+      ctx.quadraticCurveTo(right, top, right, top + r);
+      ctx.lineTo(right, bottom - r);
+      ctx.quadraticCurveTo(right, bottom, right - r, bottom);
+      ctx.lineTo(10, bottom);
+      ctx.lineTo(0, bottom + tailHeight);
+      ctx.lineTo(-10, bottom);
+      ctx.lineTo(left + r, bottom);
+      ctx.quadraticCurveTo(left, bottom, left, bottom - r);
+      ctx.lineTo(left, top + r);
+      ctx.quadraticCurveTo(left, top, left + r, top);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+      ctx.stroke();
+
+      const emojiConfig = getEmojiReactionConfig(bubble.emojiId);
+      const img = this.getLoadedImage(emojiConfig.url);
+      if (img) {
+        const iconSize = 54;
+        ctx.drawImage(img, -iconSize / 2, -iconSize / 2, iconSize, iconSize);
+      } else {
+        ctx.font = '42px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#0f172a';
+        ctx.fillText(emojiConfig.fallback, 0, 2);
+      }
+
+      ctx.restore();
+    }
   }
 
   private drawFeedback(ctx: CanvasRenderingContext2D, state: GameState): void {

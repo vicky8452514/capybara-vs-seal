@@ -15,6 +15,37 @@ export type SoundEffectId =
   | 'wind'
   | 'victory';
 
+export const EMOJI_IDS = [
+  '1F604',
+  '1F923',
+  '1F60E',
+  '1F61C',
+  '1F631',
+  '1F62D',
+  '1F624',
+  '1FAE0',
+  '1F914',
+  '1F97A',
+  '1FAE1',
+  '1F44D',
+  '1F92C',
+  '1F608',
+  '1F44B',
+  '1F921',
+  '1F4A9',
+  '1F525',
+  '1F389',
+  '2764',
+] as const;
+
+export type EmojiReactionId = (typeof EMOJI_IDS)[number];
+
+export interface EmojiReactionConfig {
+  readonly id: EmojiReactionId;
+  readonly fallback: string;
+  readonly url: string;
+}
+
 export interface RectBounds {
   readonly x: number;
   readonly y: number;
@@ -100,6 +131,69 @@ const ASSET_URLS = {
   sfxWind: new URL('../assets/audio/wind.wav', import.meta.url).href,
   sfxVictory: new URL('../assets/audio/victory.wav', import.meta.url).href,
 } as const;
+
+// Static OpenMoji color SVG URLs (CC BY-SA 4.0) for Vite bundling and Node native tests.
+const EMOJI_ASSET_URLS: Readonly<Record<EmojiReactionId, string>> = {
+  '1F604': new URL('../assets/emojis/1F604.svg', import.meta.url).href,
+  '1F923': new URL('../assets/emojis/1F923.svg', import.meta.url).href,
+  '1F60E': new URL('../assets/emojis/1F60E.svg', import.meta.url).href,
+  '1F61C': new URL('../assets/emojis/1F61C.svg', import.meta.url).href,
+  '1F608': new URL('../assets/emojis/1F608.svg', import.meta.url).href,
+  '1F631': new URL('../assets/emojis/1F631.svg', import.meta.url).href,
+  '1F62D': new URL('../assets/emojis/1F62D.svg', import.meta.url).href,
+  '1F624': new URL('../assets/emojis/1F624.svg', import.meta.url).href,
+  '1F92C': new URL('../assets/emojis/1F92C.svg', import.meta.url).href,
+  '1FAE0': new URL('../assets/emojis/1FAE0.svg', import.meta.url).href,
+  '1F914': new URL('../assets/emojis/1F914.svg', import.meta.url).href,
+  '1F97A': new URL('../assets/emojis/1F97A.svg', import.meta.url).href,
+  '1F921': new URL('../assets/emojis/1F921.svg', import.meta.url).href,
+  '1F4A9': new URL('../assets/emojis/1F4A9.svg', import.meta.url).href,
+  '1FAE1': new URL('../assets/emojis/1FAE1.svg', import.meta.url).href,
+  '1F44D': new URL('../assets/emojis/1F44D.svg', import.meta.url).href,
+  '1F44B': new URL('../assets/emojis/1F44B.svg', import.meta.url).href,
+  '1F525': new URL('../assets/emojis/1F525.svg', import.meta.url).href,
+  '1F389': new URL('../assets/emojis/1F389.svg', import.meta.url).href,
+  '2764': new URL('../assets/emojis/2764.svg', import.meta.url).href,
+};
+
+const EMOJI_FALLBACKS: Readonly<Record<EmojiReactionId, string>> = {
+  '1F604': '😄',
+  '1F923': '🤣',
+  '1F60E': '😎',
+  '1F61C': '😜',
+  '1F631': '😱',
+  '1F62D': '😭',
+  '1F624': '😤',
+  '1FAE0': '🫠',
+  '1F914': '🤔',
+  '1F97A': '🥺',
+  '1FAE1': '🫡',
+  '1F44D': '👍',
+  '1F92C': '🤬',
+  '1F608': '😈',
+  '1F44B': '👋',
+  '1F921': '🤡',
+  '1F4A9': '💩',
+  '1F525': '🔥',
+  '1F389': '🎉',
+  '2764': '❤️',
+};
+
+const EMOJI_REACTIONS: readonly EmojiReactionConfig[] = EMOJI_IDS.map((id) => ({
+  id,
+  fallback: EMOJI_FALLBACKS[id],
+  url: EMOJI_ASSET_URLS[id],
+}));
+
+const EMOJI_REACTION_BY_ID: Readonly<Record<EmojiReactionId, EmojiReactionConfig>> =
+  Object.fromEntries(EMOJI_REACTIONS.map((item) => [item.id, item])) as Readonly<
+    Record<EmojiReactionId, EmojiReactionConfig>
+  >;
+
+/** Returns the curated OpenMoji reaction metadata for a validated emoji ID. */
+export function getEmojiReactionConfig(id: EmojiReactionId): EmojiReactionConfig {
+  return EMOJI_REACTION_BY_ID[id];
+}
 
 const CHARACTER_SHEET = { columns: 4, rows: 2, frameWidth: 256, frameHeight: 256 } as const;
 const WEAPON_SHEET = { columns: 4, rows: 2, frameWidth: 64, frameHeight: 64 } as const;
@@ -335,5 +429,14 @@ export const GAME_CONFIG = {
       wind: { url: ASSET_URLS.sfxWind, volume: 0.65 },
       victory: { url: ASSET_URLS.sfxVictory, volume: 0.88 },
     } satisfies Record<SoundEffectId, { readonly url: string; readonly volume: number }>,
+  },
+  chat: {
+    maxMessageLength: 120,
+    maxHistoryMessages: 50,
+    sendCooldownMs: 400,
+    emojiBubbleDurationSec: 2.8,
+    toastDurationSec: 4.0,
+    triggerEmojiId: '1F604' satisfies EmojiReactionId,
+    emojis: EMOJI_REACTIONS,
   },
 } as const;

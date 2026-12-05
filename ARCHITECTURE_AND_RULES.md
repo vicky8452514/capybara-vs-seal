@@ -60,11 +60,14 @@ capybara-vs-seal/
 │   │   ├── GameHUD.ts            # 血條、風向、道具與語系切換 UI（獨立引入 GameHUD.css）
 │   │   ├── GameHUD.css           # HUD 專屬樣式
 │   │   ├── LobbyModal.ts         # Phase 4：單機雙人 / 線上配對開房與加入介面（獨立引入 LobbyModal.css）
-│   │   └── LobbyModal.css        # Phase 4：連線大廳專屬樣式
+│   │   ├── LobbyModal.css        # Phase 4：連線大廳專屬樣式
+│   │   ├── OnlineChat.ts         # 線上 P2P：OpenMoji 表情符號面板與可收合雙人對話框（獨立引入 OnlineChat.css）
+│   │   └── OnlineChat.css        # 線上 P2P：表情面板與對話框專屬樣式
 │   └── assets/
 │       ├── characters/           # 角色 8 格序列精靈圖透明 PNG（1024x512，4x2，每格 256x256 px）
 │       ├── weapons/              # 武器 8 格序列精靈圖透明 PNG（256x128，4x2，每格 64x64 px）
 │       ├── backgrounds/          # 背景圖（1280x720 WebP/PNG）與中央沙堡障礙物（256x256 透明 PNG）
+│       ├── emojis/               # 線上 P2P 精選 20 個 OpenMoji 彩色 SVG（CC BY-SA 4.0）
 │       └── audio/                # Phase 5：投擲、命中、風聲、勝利音效
 └── tests/
     └── physics.test.ts           # 純代碼自動化測試（物理、狀態機、多語系、素材規格、網路同步）

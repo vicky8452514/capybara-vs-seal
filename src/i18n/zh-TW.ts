@@ -1,5 +1,7 @@
 // Traditional Chinese (default) localization dictionary and shared schema.
 
+import type { EmojiReactionId } from '../config/gameConfig.ts';
+
 export interface TranslationSchema {
   readonly meta: {
     readonly title: string;
@@ -128,6 +130,24 @@ export interface TranslationSchema {
     readonly winnerTemplate: string;
     readonly summaryTemplate: string;
     readonly playAgain: string;
+  };
+  readonly chat: {
+    readonly emojiBtnAria: string;
+    readonly chatBtnLabel: string;
+    readonly chatBtnAria: string;
+    readonly closeChatAria: string;
+    readonly closePickerAria: string;
+    readonly drawerTitle: string;
+    readonly pickerTitle: string;
+    readonly emptyState: string;
+    readonly inputPlaceholder: string;
+    readonly inputAria: string;
+    readonly sendButton: string;
+    readonly openMojiCredit: string;
+    readonly cooldownHint: string;
+    readonly reactedAriaTemplate: string;
+    readonly unreadAriaTemplate: string;
+    readonly emojis: Readonly<Record<EmojiReactionId, string>>;
   };
 }
 
@@ -259,5 +279,44 @@ export const zhTW: TranslationSchema = {
     winnerTemplate: '{player} 獲勝！',
     summaryTemplate: '共進行 {rounds} 輪 · 勝方剩餘血量 {hp}/{maxHp}',
     playAgain: '再玩一局',
+  },
+  chat: {
+    emojiBtnAria: '開啟 OpenMoji 表情符號選單',
+    chatBtnLabel: '對話',
+    chatBtnAria: '開啟或關閉雙人對戰對話框',
+    closeChatAria: '關閉對話框',
+    closePickerAria: '關閉表情符號選單',
+    drawerTitle: '線上對戰對話',
+    pickerTitle: '傳送表情符號',
+    emptyState: '點擊表情符號或輸入訊息與對手互動！',
+    inputPlaceholder: '輸入訊息按 Enter 送出…',
+    inputAria: '輸入對戰對話訊息',
+    sendButton: '送出',
+    openMojiCredit: '圖示來源：OpenMoji (CC BY-SA 4.0)',
+    cooldownHint: '傳送太快了，請稍候一下',
+    reactedAriaTemplate: '{player} 傳送了表情：{emoji}',
+    unreadAriaTemplate: '有 {count} 則未讀訊息',
+    emojis: {
+      '1F604': '開心',
+      '1F923': '笑到打滾',
+      '1F60E': '帥氣',
+      '1F61C': '調皮吐舌',
+      '1F608': '壞笑',
+      '1F631': '震驚',
+      '1F62D': '大哭',
+      '1F624': '燃起鬥志',
+      '1F92C': '氣炸',
+      '1FAE0': '融化',
+      '1F914': '思考風向',
+      '1F97A': '手下留情',
+      '1F921': '小丑',
+      '1F4A9': '便便',
+      '1FAE1': '致敬',
+      '1F44D': '好球按讚',
+      '1F44B': '打招呼',
+      '1F525': '火力全開',
+      '1F389': '慶祝',
+      '2764': '愛心',
+    },
   },
 };

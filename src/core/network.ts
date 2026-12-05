@@ -1,7 +1,7 @@
 // Transport-agnostic P2P networking, room codes, protocol validation, and deterministic match sync.
 
-import { GAME_CONFIG } from '../config/gameConfig.ts';
-import type { BuffItemType, ItemType, PlayerId } from '../config/gameConfig.ts';
+import { EMOJI_IDS, GAME_CONFIG } from '../config/gameConfig.ts';
+import type { BuffItemType, EmojiReactionId, ItemType, PlayerId } from '../config/gameConfig.ts';
 import {
   advanceGame,
   applyRemoteItem,
@@ -58,6 +58,16 @@ export type NetworkMessage =
   | {
       readonly type: 'rematch_request';
       readonly playerId: PlayerId;
+    }
+  | {
+      readonly type: 'emoji_reaction';
+      readonly playerId: PlayerId;
+      readonly emojiId: EmojiReactionId;
+    }
+  | {
+      readonly type: 'chat_message';
+      readonly playerId: PlayerId;
+      readonly text: string;
     };
 
 export interface NetworkTransportEvents {
@@ -79,6 +89,7 @@ export interface NetworkTransport {
 const VALID_PLAYERS = new Set<string>(['p1', 'p2']);
 const VALID_ITEMS = new Set<string>(['doubleShot', 'powerAttack', 'heal']);
 const VALID_BUFFS = new Set<string>(['doubleShot', 'powerAttack']);
+const VALID_EMOJI_IDS = new Set<string>(EMOJI_IDS);
 
 /** Generates an unsigned 32-bit random seed suitable for deterministic PRNG sync. */
 export function createRandomSeed(): number {
@@ -176,6 +187,22 @@ function isBuffOrNull(value: unknown): value is BuffItemType | null {
   return value === null || (typeof value === 'string' && VALID_BUFFS.has(value));
 }
 
+function isEmojiReactionId(value: unknown): value is EmojiReactionId {
+  return typeof value === 'string' && VALID_EMOJI_IDS.has(value);
+}
+
+/** Strips control characters, collapses line breaks/tabs, and enforces configured chat length bounds. */
+export function sanitizeChatMessageText(raw: string): string | null {
+  const normalized = raw
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .trim();
+  if (normalized.length === 0 || normalized.length > GAME_CONFIG.chat.maxMessageLength) {
+    return null;
+  }
+  return normalized;
+}
+
 /** Serializes a validated protocol message to a JSON string. */
 export function serializeNetworkMessage(message: NetworkMessage): string {
   return JSON.stringify(message);
@@ -258,6 +285,29 @@ export function parseNetworkMessage(raw: unknown): NetworkMessage | null {
       return isPlayerId(record.playerId)
         ? { type: 'rematch_request', playerId: record.playerId }
         : null;
+
+    case 'emoji_reaction':
+      return isPlayerId(record.playerId) && isEmojiReactionId(record.emojiId)
+        ? {
+            type: 'emoji_reaction',
+            playerId: record.playerId,
+            emojiId: record.emojiId,
+          }
+        : null;
+
+    case 'chat_message': {
+      if (!isPlayerId(record.playerId) || typeof record.text !== 'string') {
+        return null;
+      }
+      const sanitized = sanitizeChatMessageText(record.text);
+      return sanitized !== null
+        ? {
+            type: 'chat_message',
+            playerId: record.playerId,
+            text: sanitized,
+          }
+        : null;
+    }
 
     default:
       return null;
@@ -814,6 +864,8 @@ export function connectPeerJsGuest(
 export interface OnlineSyncCallbacks {
   readonly onMatchReady?: () => void;
   readonly onMatchRestarted?: () => void;
+  readonly onEmojiReaction?: (playerId: PlayerId, emojiId: EmojiReactionId) => void;
+  readonly onChatMessage?: (playerId: PlayerId, text: string) => void;
 }
 
 /**
@@ -832,6 +884,7 @@ export class OnlineMatchSync {
   private readonly pendingRemoteQueue: NetworkMessage[] = [];
   private rng: () => number;
   private matchReady = false;
+  private lastSocialSentAtMs = Number.NEGATIVE_INFINITY;
 
   constructor(
     state: GameState,
@@ -969,6 +1022,51 @@ export class OnlineMatchSync {
     });
   }
 
+  /** Sends a validated OpenMoji reaction immediately regardless of turn or flight phase. */
+  public localSendEmoji(emojiId: EmojiReactionId, nowMs = Date.now()): boolean {
+    if (!this.isReady() || !isEmojiReactionId(emojiId)) {
+      return false;
+    }
+    if (nowMs - this.lastSocialSentAtMs < GAME_CONFIG.chat.sendCooldownMs) {
+      return false;
+    }
+    const sent = this.transport.send({
+      type: 'emoji_reaction',
+      playerId: this.localPlayerId,
+      emojiId,
+    });
+    if (sent) {
+      this.lastSocialSentAtMs = nowMs;
+      this.callbacks.onEmojiReaction?.(this.localPlayerId, emojiId);
+    }
+    return sent;
+  }
+
+  /** Sanitizes and sends a chat message immediately regardless of turn or flight phase. */
+  public localSendChat(rawText: string, nowMs = Date.now()): string | null {
+    if (!this.isReady()) {
+      return null;
+    }
+    if (nowMs - this.lastSocialSentAtMs < GAME_CONFIG.chat.sendCooldownMs) {
+      return null;
+    }
+    const sanitized = sanitizeChatMessageText(rawText);
+    if (sanitized === null) {
+      return null;
+    }
+    const sent = this.transport.send({
+      type: 'chat_message',
+      playerId: this.localPlayerId,
+      text: sanitized,
+    });
+    if (sent) {
+      this.lastSocialSentAtMs = nowMs;
+      this.callbacks.onChatMessage?.(this.localPlayerId, sanitized);
+      return sanitized;
+    }
+    return null;
+  }
+
   /** Steps deterministic simulation and flushes any queued remote commands once idle. */
   public step(dt: number): ShotOutcome | null {
     this.flushRemoteQueue();
@@ -1007,6 +1105,20 @@ export class OnlineMatchSync {
           return;
         }
         this.localRestart();
+        return;
+
+      case 'emoji_reaction':
+        if (!this.matchReady || message.playerId !== this.remotePlayerId) {
+          return;
+        }
+        this.callbacks.onEmojiReaction?.(message.playerId, message.emojiId);
+        return;
+
+      case 'chat_message':
+        if (!this.matchReady || message.playerId !== this.remotePlayerId) {
+          return;
+        }
+        this.callbacks.onChatMessage?.(message.playerId, message.text);
         return;
 
       case 'charge_start':

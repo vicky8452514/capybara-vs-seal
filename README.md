@@ -20,6 +20,7 @@ A sunny coastal turn-based parabolic artillery battle game where **P1 Capybara**
 - **Tactical Items**: Each player starts every match with 1× **Double Shot**, 1× **Power Attack**, and 1× **Heal**.
 - **Coastal Audio & Tactile Polish**: 7 lightweight Web Audio `.wav` sound effects with automatic first-gesture unlock and a persistent mute button, plus impact screen shake, hit/sand/heal particles, animated sky breeze streaks, and a 3-dot launch guide.
 - **Deterministic Online Sync**: Fixed-timestep physics (`1/60s` simulation, `1/120s` anti-tunneling collision sub-steps) and a host-seeded Mulberry32 PRNG ensure trajectories, wind shifts, items, and HP stay 100% synchronized over minimal action messages.
+- **Online P2P Reactions & Chat**: During Online P2P battles, use the bottom-right OpenMoji picker (20 bundled color SVG reactions) to pop animated emoji bubbles above your animal, or expand the collapsible chat drawer to message your opponent in real time without blocking canvas charging.
 - **Bilingual UI & Responsive 16:9 Stage**: Instant runtime switching between Traditional Chinese (default) and English on a proportionally scaled `1280×720` logical canvas with 8-frame sprite-sheet animations and automatic geometric fallbacks.
 
 ---
@@ -63,6 +64,7 @@ Both Capybara and Harp Seal share symmetric anatomical hit zones (evaluated with
 - **Audio Mute**: Click the speaker button (`🔊` / `🔇`) in the top HUD bar; preference is saved in `localStorage`.
 - **Language Toggle**: Click the language button in the top HUD bar to switch between Traditional Chinese and English immediately.
 - **Switch Mode / Restart**: Click **Mode / Online** to change play modes at any time, or **Restart** to begin a fresh match.
+- **Online Reactions & Chat (P2P Only)**: Click the OpenMoji icon button at the bottom-right to send a floating character reaction bubble, or click **Chat** to open the collapsible P2P chat drawer.
 
 ### Playing Online with a Friend
 
@@ -111,11 +113,13 @@ capybara-vs-seal/
 │   ├── components/
 │   │   ├── GameCanvas.ts/.css    # 16:9 Canvas renderer, sprite clips, particles & input locks
 │   │   ├── GameHUD.ts/.css       # Player cards, wind banner, item buttons & utility bar
-│   │   └── LobbyModal.ts/.css    # 3-mode lobby, animal pickers, room pairing & disconnect modal
+│   │   ├── LobbyModal.ts/.css    # 3-mode lobby, animal pickers, room pairing & disconnect modal
+│   │   └── OnlineChat.ts/.css    # Online P2P OpenMoji reaction picker & collapsible chat drawer
 │   └── assets/
 │       ├── characters/           # 1024×512 (4×2, 256×256/frame) transparent PNG sprite sheets
 │       ├── weapons/              # 256×128 (4×2, 64×64/frame) transparent PNG sprite sheets
 │       ├── backgrounds/          # 1280×720 WebP arena background & 256×256 PNG sandcastle
+│       ├── emojis/               # 20 curated OpenMoji color SVG reaction icons (CC BY-SA 4.0)
 │       └── audio/                # 7 synthesized 16-bit PCM .wav sound effects
 └── tests/
     └── physics.test.ts           # Pure-code tests (physics, hit zones, AI, i18n, assets, audio, sync)
@@ -138,7 +142,7 @@ npm install
 
 npm run dev        # Start local Vite dev server
 npm run typecheck  # Run strict TypeScript check (tsc --noEmit)
-npm test           # Run all 31 pure-code unit, asset, audio & P2P sync tests
+npm test           # Run all 34 pure-code unit, asset, audio & P2P sync tests
 npm run build      # Typecheck and build ./dist with relative asset paths (--base=./)
 npm run preview    # Preview the production build locally
 ```
@@ -157,3 +161,7 @@ Every push to `main` triggers [.github/workflows/deploy.yml](./.github/workflows
 To deploy from a fork, enable **Settings → Pages → Source → GitHub Actions** in your repository settings.
 
 > **Note on NAT / Firewalls**: Free P2P WebRTC uses PeerJS public signaling (`0.peerjs.com`) and Google public STUN servers (`stun.l.google.com:19302`) without a paid TURN relay. Home Wi-Fi and most mobile networks connect directly; strict corporate firewalls or symmetric NAT networks may experience connection timeouts. Because `src/core/network.ts` decouples transport behind an abstract interface, a WebSocket relay (e.g., Cloudflare Workers) can be swapped in later without changing game logic.
+
+## Attribution
+
+- Emoji reaction graphics are provided by [OpenMoji](https://openmoji.org/) – the open-source emoji and icon project, licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).

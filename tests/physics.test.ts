@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { GAME_CONFIG } from '../src/config/gameConfig.ts';
+import { EMOJI_IDS, GAME_CONFIG, getEmojiReactionConfig } from '../src/config/gameConfig.ts';
 import {
   calculateLaunchVelocity,
   calculateZoneDamage,
@@ -47,6 +47,7 @@ import {
   isValidRoomCode,
   normalizeRoomCode,
   parseNetworkMessage,
+  sanitizeChatMessageText,
   serializeNetworkMessage,
   toPeerId,
 } from '../src/core/network.ts';
@@ -1114,5 +1115,148 @@ describe('Phase 5 hit-zone damage, audio assets & cue transitions', () => {
     // Restart emits no spurious sounds.
     restartGame(state, () => 0.5);
     assert.deepEqual(collectAudioCuesFromTransition(snapshot, state), []);
+  });
+});
+
+describe('Online P2P OpenMoji reactions & chat sync', () => {
+  it('validates and sanitizes emoji_reaction and chat_message payloads strictly', () => {
+    const validMessages: NetworkMessage[] = [
+      { type: 'emoji_reaction', playerId: 'p1', emojiId: '1F604' },
+      { type: 'emoji_reaction', playerId: 'p2', emojiId: '1F921' },
+      { type: 'chat_message', playerId: 'p1', text: 'Nice shot! 好球！' },
+      { type: 'chat_message', playerId: 'p2', text: 'a'.repeat(GAME_CONFIG.chat.maxMessageLength) },
+    ];
+
+    for (const msg of validMessages) {
+      const decoded = parseNetworkMessage(serializeNetworkMessage(msg));
+      assert.deepEqual(decoded, msg);
+    }
+
+    assert.equal(sanitizeChatMessageText('  hello\t\nworld  '), 'hello world');
+    assert.equal(sanitizeChatMessageText('\u0000\u0007   \n\t '), null);
+    assert.equal(sanitizeChatMessageText('x'.repeat(GAME_CONFIG.chat.maxMessageLength + 1)), null);
+
+    // Reject unknown emoji IDs, invalid players, empty text, and oversized text.
+    assert.equal(
+      parseNetworkMessage({ type: 'emoji_reaction', playerId: 'p1', emojiId: 'INVALID' }),
+      null,
+    );
+    assert.equal(
+      parseNetworkMessage({ type: 'emoji_reaction', playerId: 'p3', emojiId: '1F604' }),
+      null,
+    );
+    assert.equal(
+      parseNetworkMessage({ type: 'chat_message', playerId: 'p1', text: '   ' }),
+      null,
+    );
+    assert.equal(
+      parseNetworkMessage({
+        type: 'chat_message',
+        playerId: 'p2',
+        text: 'z'.repeat(GAME_CONFIG.chat.maxMessageLength + 1),
+      }),
+      null,
+    );
+    assert.equal(
+      parseNetworkMessage({ type: 'chat_message', playerId: 'p1', text: 12345 }),
+      null,
+    );
+  });
+
+  it('delivers emojis and chat immediately during flying and game_over without affecting physics sync', () => {
+    const hostState = createInitialGameState(() => 0.2);
+    const guestState = createInitialGameState(() => 0.8);
+
+    const hostEmojis: string[] = [];
+    const guestEmojis: string[] = [];
+    const hostChats: string[] = [];
+    const guestChats: string[] = [];
+
+    let hostSync!: OnlineMatchSync;
+    let guestSync!: OnlineMatchSync;
+
+    const pair = createMemoryTransportPair(
+      'CH4T9K',
+      { onMessage: (msg) => hostSync.handleIncomingMessage(msg) },
+      { onMessage: (msg) => guestSync.handleIncomingMessage(msg) },
+    );
+
+    hostSync = new OnlineMatchSync(hostState, 'host', pair.host, {
+      onEmojiReaction: (playerId, emojiId) => hostEmojis.push(`${playerId}:${emojiId}`),
+      onChatMessage: (playerId, text) => hostChats.push(`${playerId}:${text}`),
+    });
+    guestSync = new OnlineMatchSync(guestState, 'guest', pair.guest, {
+      onEmojiReaction: (playerId, emojiId) => guestEmojis.push(`${playerId}:${emojiId}`),
+      onChatMessage: (playerId, text) => guestChats.push(`${playerId}:${text}`),
+    });
+
+    pair.connect();
+    hostSync.initializeHostMatch(20261205, 'p1');
+
+    // Launch P1 shot so both peers enter the flying phase.
+    assert.equal(hostSync.localStartCharge(), true);
+    hostState.chargePower = 0.56;
+    assert.equal(hostSync.localReleaseCharge(), true);
+    assert.equal(hostState.phase, 'flying');
+    assert.equal(guestState.phase, 'flying');
+
+    // Send emoji and chat mid-flight; both must arrive immediately before projectile lands.
+    const t0 = 10_000;
+    assert.equal(hostSync.localSendEmoji('1F608', t0), true);
+    assert.equal(hostSync.localSendEmoji('1F923', t0 + 100), false, 'Expected cooldown throttling');
+    assert.equal(guestSync.localSendChat('  Watch out! \n ', t0), 'Watch out!');
+    assert.equal(guestSync.localSendChat('Too fast', t0 + 100), null, 'Expected cooldown throttling');
+
+    assert.deepEqual(hostEmojis, ['p1:1F608']);
+    assert.deepEqual(guestEmojis, ['p1:1F608']);
+    assert.deepEqual(hostChats, ['p2:Watch out!']);
+    assert.deepEqual(guestChats, ['p2:Watch out!']);
+
+    // Anti-spoof check: remote peer claiming local player's ID must be ignored.
+    hostSync.handleIncomingMessage({ type: 'emoji_reaction', playerId: 'p1', emojiId: '1F631' });
+    hostSync.handleIncomingMessage({ type: 'chat_message', playerId: 'p1', text: 'spoofed' });
+    assert.deepEqual(hostEmojis, ['p1:1F608']);
+    assert.deepEqual(hostChats, ['p2:Watch out!']);
+
+    // Finish flight and confirm deterministic HP/wind remain 100% synced.
+    stepBothSyncUntilIdle(hostSync, hostState, guestSync, guestState);
+    assert.equal(hostState.players.p2.hp, guestState.players.p2.hp);
+    assert.equal(hostState.windLevel, guestState.windLevel);
+
+    // Chat and emoji remain active on game_over for post-match banter.
+    hostState.phase = 'game_over';
+    hostState.winnerId = 'p1';
+    guestState.phase = 'game_over';
+    guestState.winnerId = 'p1';
+
+    assert.equal(guestSync.localSendEmoji('1FAE1', t0 + 1000), true);
+    assert.equal(hostSync.localSendChat('GG! Rematch?', t0 + 1000), 'GG! Rematch?');
+    assert.deepEqual(hostEmojis, ['p1:1F608', 'p2:1FAE1']);
+    assert.deepEqual(guestEmojis, ['p1:1F608', 'p2:1FAE1']);
+    assert.deepEqual(hostChats, ['p2:Watch out!', 'p1:GG! Rematch?']);
+    assert.deepEqual(guestChats, ['p2:Watch out!', 'p1:GG! Rematch?']);
+  });
+
+  it('verifies all 20 bundled OpenMoji SVG assets exist and match i18n emoji keys', () => {
+    assert.equal(GAME_CONFIG.chat.emojis.length, EMOJI_IDS.length);
+    assert.equal(GAME_CONFIG.chat.emojis.length, 20);
+
+    const seenIds = new Set<string>();
+    for (const emoji of GAME_CONFIG.chat.emojis) {
+      assert.equal(seenIds.has(emoji.id), false, `Duplicate emoji ID: ${emoji.id}`);
+      seenIds.add(emoji.id);
+      assert.equal(getEmojiReactionConfig(emoji.id), emoji);
+      assert.ok(emoji.fallback.trim().length > 0, `Missing fallback for ${emoji.id}`);
+
+      const filePath = fileURLToPath(emoji.url);
+      assert.equal(fs.existsSync(filePath), true, `Missing OpenMoji SVG file: ${filePath}`);
+      const svgText = fs.readFileSync(filePath, 'utf8');
+      assert.ok(svgText.includes('<svg'), `Invalid SVG start in ${emoji.id}.svg`);
+      assert.ok(svgText.includes('</svg>'), `Invalid SVG end in ${emoji.id}.svg`);
+      assert.ok(svgText.includes('viewBox='), `Missing viewBox in ${emoji.id}.svg`);
+
+      assert.ok(zhTW.chat.emojis[emoji.id].trim().length > 0, `Missing zh-TW label for ${emoji.id}`);
+      assert.ok(en.chat.emojis[emoji.id].trim().length > 0, `Missing en label for ${emoji.id}`);
+    }
   });
 });

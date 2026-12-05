@@ -1,7 +1,7 @@
 // Application entrypoint: initializes language, mounts stage/lobby components, and runs fixed-step simulation.
 
 import { GAME_CONFIG } from './config/gameConfig.ts';
-import type { PlayerId } from './config/gameConfig.ts';
+import type { EmojiReactionId, PlayerId } from './config/gameConfig.ts';
 import {
   AudioManager,
   collectAudioCuesFromTransition,
@@ -27,6 +27,7 @@ import { GameCanvas } from './components/GameCanvas.ts';
 import { GameHUD } from './components/GameHUD.ts';
 import type { GameHudSessionInfo, GameSessionMode } from './components/GameHUD.ts';
 import { LobbyModal } from './components/LobbyModal.ts';
+import { OnlineChat } from './components/OnlineChat.ts';
 import { useLanguage } from './i18n/useLanguage.ts';
 
 function syncDocumentLanguage(): void {
@@ -186,6 +187,30 @@ function bootstrap(): void {
     },
   });
 
+  const onlineChat = new OnlineChat({
+    onSendEmoji: (emojiId) => {
+      if (mode !== 'online' || !onlineSync) {
+        return false;
+      }
+      return onlineSync.localSendEmoji(emojiId);
+    },
+    onSendChat: (text) => {
+      if (mode !== 'online' || !onlineSync) {
+        return false;
+      }
+      return onlineSync.localSendChat(text) !== null;
+    },
+  });
+
+  const handleEmojiReaction = (playerId: PlayerId, emojiId: EmojiReactionId): void => {
+    gameCanvas.showEmojiReaction(playerId, emojiId);
+    onlineChat.appendEmojiMessage(playerId, emojiId);
+  };
+
+  const handleChatMessage = (playerId: PlayerId, text: string): void => {
+    onlineChat.appendTextMessage(playerId, text);
+  };
+
   const teardownOnlineSession = (): void => {
     if (transport) {
       transport.close();
@@ -197,6 +222,8 @@ function bootstrap(): void {
     rematchRequested = false;
     physicsAccumulatorSec = 0;
     gameCanvas.resetInputState();
+    gameCanvas.clearEmojiReactions();
+    onlineChat.reset();
   };
 
   const startSingleMode = (humanPlayerId: PlayerId): void => {
@@ -301,6 +328,8 @@ function bootstrap(): void {
           syncAudioSnapshot();
           gameCanvas.resetInputState();
         },
+        onEmojiReaction: handleEmojiReaction,
+        onChatMessage: handleChatMessage,
       },
       hostPlayerId,
     );
@@ -371,6 +400,8 @@ function bootstrap(): void {
         syncAudioSnapshot();
         gameCanvas.resetInputState();
       },
+      onEmojiReaction: handleEmojiReaction,
+      onChatMessage: handleChatMessage,
     });
 
     transport = guestTransport;
@@ -433,7 +464,7 @@ function bootstrap(): void {
     },
   });
 
-  gameCanvas.stageElement.append(gameHud.element, lobbyModal.element);
+  gameCanvas.stageElement.append(gameHud.element, onlineChat.element, lobbyModal.element);
   root.appendChild(gameCanvas.stageElement);
 
   const handleUnload = (): void => {
@@ -455,8 +486,10 @@ function bootstrap(): void {
     lobbyModal.open({ modeTab: 'single', canResume: false });
   }
 
+  const initialSession = getSessionInfo();
   gameCanvas.render(state);
-  gameHud.update(state, getSessionInfo());
+  gameHud.update(state, initialSession);
+  onlineChat.updateSession(initialSession);
 
   let lastTimestamp = performance.now();
 
@@ -480,9 +513,11 @@ function bootstrap(): void {
       physicsAccumulatorSec -= fixedDt;
     }
 
+    const sessionInfo = getSessionInfo();
     emitStateAudioCues();
     gameCanvas.render(state, clampedDt);
-    gameHud.update(state, getSessionInfo());
+    gameHud.update(state, sessionInfo);
+    onlineChat.updateSession(sessionInfo);
 
     requestAnimationFrame(frame);
   };
