@@ -100,7 +100,7 @@ capybara-vs-seal/
 ├── src/
 │   ├── main.ts                   # Entry point, fixed-step loop, audio & network wiring
 │   ├── config/
-│   │   └── gameConfig.ts         # Centralized physics, hit zones, AI, sprites, audio & P2P config
+│   │   └── gameConfig.ts         # Centralized physics, hit zones, AI, sprites, audio, P2P & OpenMoji config
 │   ├── core/
 │   │   ├── physics.ts            # Pure analytical kinematics, wind acceleration & hit-zone collision
 │   │   ├── gameState.ts          # Turn state machine, items, volley queue & AiTurnController
@@ -111,7 +111,7 @@ capybara-vs-seal/
 │   │   ├── zh-TW.ts              # Traditional Chinese locale (default)
 │   │   └── en.ts                 # English locale (strict key parity)
 │   ├── components/
-│   │   ├── GameCanvas.ts/.css    # 16:9 Canvas renderer, sprite clips, particles & input locks
+│   │   ├── GameCanvas.ts/.css    # 16:9 Canvas renderer, sprite clips, emoji bubbles, particles & input locks
 │   │   ├── GameHUD.ts/.css       # Player cards, wind banner, item buttons & utility bar
 │   │   ├── LobbyModal.ts/.css    # 3-mode lobby, animal pickers, room pairing & disconnect modal
 │   │   └── OnlineChat.ts/.css    # Online P2P OpenMoji reaction picker & collapsible chat drawer
@@ -161,6 +161,34 @@ Every push to `main` triggers [.github/workflows/deploy.yml](./.github/workflows
 To deploy from a fork, enable **Settings → Pages → Source → GitHub Actions** in your repository settings.
 
 > **Note on NAT / Firewalls**: Free P2P WebRTC uses PeerJS public signaling (`0.peerjs.com`) and Google public STUN servers (`stun.l.google.com:19302`) without a paid TURN relay. Home Wi-Fi and most mobile networks connect directly; strict corporate firewalls or symmetric NAT networks may experience connection timeouts. Because `src/core/network.ts` decouples transport behind an abstract interface, a WebSocket relay (e.g., Cloudflare Workers) can be swapped in later without changing game logic.
+
+---
+
+## Changelog
+
+Listed from newest to oldest:
+
+### 2026-12-05
+- **Online P2P OpenMoji Reactions & Collapsible Chat**: Added a 20-icon bundled OpenMoji reaction picker (with animated speech bubbles above Capybara/Seal) and a collapsible real-time P2P chat drawer featuring unread badges, collapsed toast previews, Spacebar input isolation, send throttling, and desktop/mobile responsive docking.
+
+### 2026-12-02
+- **Narrow-Screen HUD Layout Fix**: Moved the wind indicator panel below player item bars on narrow screens to keep controls uncluttered.
+
+### 2026-12-01
+- **Mobile & Narrow-Viewport Responsive Polish**: Improved portrait/landscape mobile layouts while preserving the fixed `16:9` arena aspect ratio.
+- **Documentation Expansion**: Expanded bilingual READMEs with gameplay tables, live GitHub Pages link, and architecture overview.
+
+### 2026-11-30
+- **Phase 5 — Audio, Hit Zones & Tactile Polish**: Added 7 synthesized Web Audio `.wav` sound effects with persistent mute toggle, anatomical hit-zone damage (Head `-30` / Body `-20` / Rear-Tail `-15`), impact screen shake, hit/sand/heal particles, sky wind streaks, and 3-dot launch guide.
+- **Solo vs CPU Mode & Flexible P2P Host Selection**: Added Solo vs CPU mode (~30% balanced hit accuracy and tactical item AI), flexible animal selection when hosting P2P rooms, and HUD refinements.
+- **Phase 4 — Free Online P2P & GitHub Pages Deployment**: Implemented serverless WebRTC P2P multiplayer via PeerJS with 6-character room codes, `?room=` invite links, deterministic Mulberry32 wind sync, 3-mode lobby modal, bilingual READMEs, and automated GitHub Pages deployment.
+- **Phase 3 — Coastal Art & 8-Frame Sprite Animations**: Integrated 8-frame sprite-sheet animations for Capybara, Harp Seal, Orange, and Small Fish, coastal arena background, central sandcastle obstacle, shadow/spacing polish, and geometric fallbacks.
+
+### 2026-11-29
+- **Phase 2 — Full 2P Turn Loop & Tactical Items**: Implemented P1/P2 turn switching, full-round wind refresh, Double Shot / Power Attack / Heal items, win/loss overlay, and bilingual HUD.
+- **Phase 1 — MVP Core Physics & Canvas**: Established project skeleton, deterministic parabolic kinematics with wind and anti-tunneling collision detection, `1280×720` scaled canvas, and `zh-TW` / `en` localization controller.
+
+---
 
 ## Attribution
 
