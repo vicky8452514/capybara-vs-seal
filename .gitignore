@@ -6,3 +6,4 @@ dist/
 Thumbs.db
 # Raw green-screen source art kept locally only.
 photo/
+ARCHITECTURE_AND_RULES.md
